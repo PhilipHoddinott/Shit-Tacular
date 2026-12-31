@@ -10,11 +10,13 @@ A first-person, last-player-standing game set inside an apartment. Battle three 
 
 ## How to play
 
-Choose **basment** (the original apartment), **2nd floor** (traced from `otherApartmentFloorPlan.jpg`), or **Photo House** in the main menu. Each map has its own furniture, spawn points, navigation, and three toilets. The first two retain the source floor-plan drawing as their floor. In multiplayer, the host's selected map is loaded on every client when the match starts.
+Choose **Full House - 3 Floors**, one of the **Colonial House** floor arenas, **basment** (the original apartment), **2nd floor**, or **Photo House** in the main menu. Each map has its own furniture, spawn points, and navigation. In multiplayer, the host's selected map is loaded on every client when the match starts.
 
 **Photo House** uses the supplied apartment photos for its terracotta sectional, mushroom stool, green curtains, parquet floors, gallery wall, dining hutch, kitchen pass-through, desk room, dark bedroom, laundry, and bathroom. Room placement follows the supplied relationship sketch: office, reserved stairs, kitchen, and hallway across the top; TV/dining beneath the office and kitchen; bathroom beneath the hallway; bedroom along the full right side. Dimensions and doorways allow room for combat. The stairs are closed and marked **Coming Later**; laundry sits in a hallway nook. Two bonus toilets in the bathroom preserve the three-flush rules. The minimap follows this arrangement, while floors always use room finishes. Run `PLAY_PHOTO_HOUSE.bat` to open a local match paused in the TV room; press **Resume** to play. This launcher keeps settings and logs in the ignored `.godot_userdata` folder.
 
 **Colonial House** adds the walkout basement, first floor, and second floor from `house_v190002.pdf` as three map choices for single player and hosted multiplayer. Each arena has a minimap, closed stairwells, and three flush objectives. The footprint is enlarged for movement and the toilet count is adjusted for gameplay. The first-floor finishes follow the supplied interior photos, including the white mantel and flanking bookcases, cream upholstery, dark kitchen counters, and warm fixtures.
+
+**Full House - 3 Floors** connects all three PDF floors in one arena. Two physical stair flights join the basement, first floor, and second floor; move with **WASD** and use **Space** to jump up the stairs. Bots navigate the same stairs. The minimap follows your current floor and shows actors and toilets on that floor. Nine uniquely numbered toilets are spread over the house; any three different toilets unlock the rainbow rifle. `PLAY_FULL_HOUSE.bat` opens a match paused at the first-floor stairs for review.
 
 Open `project.godot` in Godot 4.7.2, wait for the assets to finish importing, and press **F5** to play.
 
@@ -35,9 +37,9 @@ To open the editor from PowerShell, run this from the folder containing `project
 
 ### Gameplay
 
-Choose 1, 2, 3, or 5 **player lives** and **bot lives** independently from the main menu for single player. Every combatant begins with 100 health and respawns while lives remain. Your final death opens a loss screen with **Play Again** and **Main Menu**. Play Again preserves both life settings and the floor plan. The last player standing wins.
+Choose 1, 2, 3, or 5 **player lives** and **bot lives** independently from the main menu for single player. Separate **Player Max HP** and **Bot Max HP** selectors offer 50, 100, 150, 200, 300, or 500 health, with 100 as the default. Combatants start and respawn at their configured maximum. The host's health settings also apply in multiplayer. Your final death opens a loss screen with **Play Again** and **Main Menu**. Play Again preserves the health, life, grenade, and map settings. The last player standing wins.
 
-Players and bots regenerate **2 health per second after 5 seconds without taking damage**, up to 100 health. Taking another hit restarts the delay. Healing stops on death or when the round ends; multiplayer healing is controlled by the host.
+Players and bots regenerate **2 health per second after 5 seconds without taking damage**, up to their configured maximum health. Taking another hit restarts the delay. Healing stops on death or when the round ends; multiplayer healing is controlled by the host.
 
 Hold right mouse to zoom while aiming; release it to return to normal view. Rifle zoom is stronger than pistol, shotgun, or bazooka zoom, and mouse sensitivity scales with magnification. Original synthesized spatial effects cover gunfire, impacts, explosions, toilet flushes, weapon rewards, and the rainbow power-up. Sounds are shared with multiplayer peers and require no downloads.
 
@@ -68,16 +70,19 @@ The bottom-left minimap shows the selected floor plan. Your cyan arrow indicates
 | --- | --- |
 | `WASD` | Move |
 | `Shift` | Sprint |
-| `Space` | Jump |
+| `Space` | Jump, including while moving up stairs |
 | Left mouse | Fire the equipped weapon |
 | Hold right mouse | Aim / zoom (stronger magnification for rifles) |
 | `B` | Swing the knife at close range |
 | `G` | Throw a toilet-paper grenade when enabled |
+| `H` | Throw a sticky poop grenade when enabled |
 | `E` | Flush a toilet, sit in a dining chair, or stand up |
 | `Escape` | Pause / resume single player; release or recapture the mouse in multiplayer |
 | `R` | Restart after the round ends |
 
-Turn on **Toilet Paper Grenades** in the main menu before starting a game or hosting a lobby. You get one roll per life and another each time you flush a toilet. The impact cloud wraps nearby players and bots in paper, reducing movement and turning to 25% for five seconds.
+**Grenades: Toilet Paper + Sticky Poop** is enabled by default and can be toggled in the main menu before playing or hosting. Each life starts with **3 of each**. Living players gain **1 of each every 15 seconds**, and a completed flush grants **3 more of each**. Refills freeze while single player is paused, and the HUD shows both inventories and the refill countdown. Grenade inventories reset to three of each on respawn.
+
+Toilet-paper grenades wrap nearby players and bots in paper, reducing movement and turning to 25% for five seconds. Sticky poop grenades leave brown particles on throw, stick to walls, floors, players, and bots, then burst after a 2.2-second fuse with a brown splash. They deal **50% of the target's maximum health** within 2.6 metres; walls and floors block damage. The thrower is immune to their own poop blast, and co-op teammates remain protected by the existing friendly-fire rules. The host resolves grenade impacts, damage, and inventories in multiplayer.
 
 ## Multiplayer playtest
 
@@ -153,6 +158,7 @@ With the Godot executable on your PATH, run these from the project directory. Th
 godot --headless --path . --quit-after 1800 -- --qa-singleplayer
 godot --headless --path . --quit-after 1800 -- --qa-smoke
 godot --headless --path . --quit-after 1800 -- --qa-maps
+godot --headless --path . --quit-after 3600 -- --qa-full-house
 godot --headless --path . --quit-after 1800 -- --qa-photo-house
 godot --headless --path . --quit-after 1800 -- --qa-combat
 godot --headless --path . --script res://tools/qa_rockets.gd --quit-after 1800
@@ -162,3 +168,5 @@ godot --headless --path . --script res://tools/test_round_results.gd --quit-afte
 ```
 
 Remove `--headless` from the pause-settings test to also check captured-mouse sensitivity and aiming. Rendered menu, pause, floor, bathroom, and results captures can be generated with `godot --path . --script res://tools/capture_singleplayer.gd -- --qa-polish`; images are saved under the ignored `artifacts/` directory. QA runs do not save personal-best records.
+
+`--qa-full-house` checks all-floor navigation, floor-aware minimaps, custom health, grenade recharge/flush/respawn rules, attachment and fuse physics, half-health damage, wall occlusion, and actual player and bot movement up both stair flights. Use `godot --path . --script res://tools/capture_full_house.gd -- --qa-full-visuals` for rendered menu, floor, stair, and grenade captures. The `--qa-house-host` and `--qa-house-client` checks run together on the same machine using loopback UDP port 27883 to verify multiplayer health and grenade synchronization.

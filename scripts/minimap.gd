@@ -5,6 +5,7 @@ var refresh_time := 0.0
 var map_rect := Rect2()
 var world_bounds := Rect2()
 var floor_texture: Texture2D
+var active_floor := 0
 
 func _ready() -> void:
 	mouse_filter = Control.MOUSE_FILTER_IGNORE
@@ -25,6 +26,9 @@ func _process(delta: float) -> void:
 
 func refresh_map() -> void:
 	var overlay := game.get_node_or_null("FloorplanOverlay") as MeshInstance3D
+	if game.selected_floor_plan == game.FullHouse.NAME:
+		active_floor = game.FullHouse.floor_index(game.player.global_position) if is_instance_valid(game.player) else 1
+		overlay = game.get_node_or_null("FloorplanOverlay" if active_floor == 0 else "FloorplanOverlay_%d" % active_floor) as MeshInstance3D
 	if not overlay:
 		floor_texture = null
 		return
@@ -45,7 +49,7 @@ func map_position(position: Vector3) -> Vector2:
 func visible_combatants() -> Array[Node3D]:
 	var result: Array[Node3D] = []
 	for combatant in game.combatants:
-		if is_instance_valid(combatant) and combatant.is_alive:
+		if is_instance_valid(combatant) and combatant.is_alive and (game.selected_floor_plan != game.FullHouse.NAME or game.FullHouse.floor_index(combatant.global_position) == active_floor):
 			result.append(combatant)
 	return result
 
@@ -57,7 +61,8 @@ func _draw() -> void:
 	panel.set_corner_radius_all(10)
 	draw_style_box(panel,Rect2(Vector2.ZERO,size))
 	var font := ThemeDB.fallback_font
-	draw_string(font,Vector2(12,23),"MAP · "+game.selected_floor_plan,HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("f5def0"))
+	var map_name: String = game.FullHouse.FLOOR_NAMES[active_floor] if game.selected_floor_plan == game.FullHouse.NAME else game.selected_floor_plan
+	draw_string(font,Vector2(12,23),"MAP · "+map_name,HORIZONTAL_ALIGNMENT_LEFT,-1,16,Color("f5def0"))
 	if not floor_texture:
 		return
 	draw_texture_rect(floor_texture,map_rect,false,Color(.8,.8,.85))
@@ -70,13 +75,16 @@ func _draw() -> void:
 			var p := map_position(Vector3(center.x, 0, center.y))
 			var extent := bounds.size.x / world_bounds.size.x * map_rect.size.x
 			draw_string(font, p + Vector2(-extent*.5, 3), names[key], HORIZONTAL_ALIGNMENT_CENTER, extent, 7 if key == "stairs" else 9, Color("35352e"))
-	elif game.selected_floor_plan in game.ColonialHouse.MAPS:
-		for room in game.ColonialHouse.LABELS[game.ColonialHouse.MAPS.find(game.selected_floor_plan)]:
+	elif game.selected_floor_plan == game.FullHouse.NAME or game.selected_floor_plan in game.ColonialHouse.MAPS:
+		var level: int = active_floor if game.selected_floor_plan == game.FullHouse.NAME else game.ColonialHouse.MAPS.find(game.selected_floor_plan)
+		for room in game.ColonialHouse.LABELS[level]:
 			var p := map_position(game.ColonialHouse.point(room[1], room[2]))
 			var label_width := font.get_string_size(room[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x
 			draw_string(font, p + Vector2(-label_width * .5, 3), room[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("35352e"))
 	if not game.network_match_started:
 		for toilet in game.get_toilets():
+			if game.selected_floor_plan == game.FullHouse.NAME and game.FullHouse.floor_index(toilet.global_position) != active_floor:
+				continue
 			var p := map_position(toilet.global_position)
 			var visited: bool = is_instance_valid(game.player) and game.player.has_flushed_toilet(toilet.toilet_id)
 			var color := Color("80efa5") if visited else Color("ffdb76")

@@ -87,7 +87,7 @@ func interact(player: Node) -> void:
 
 
 func interaction_text(player: Node) -> String:
-	var grenade_reward := " +1 grenade" if player is FpsPlayer and player.game and player.game.grenades_enabled else ""
+	var grenade_reward := " +3 of each grenade" if player is FpsPlayer and player.game and player.game.grenades_enabled else ""
 	if player is FpsPlayer and player.can_reroll_weapon():
 		return "Press E to reroll weapon" + grenade_reward
 	if player.has_method("has_flushed_toilet") and player.has_flushed_toilet(toilet_id):

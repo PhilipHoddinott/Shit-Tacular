@@ -11,6 +11,7 @@ const SPAWN_GRACE := 1.2
 const PaperWrap = preload("res://scripts/paper_wrap.gd")
 
 var health := MAX_HEALTH
+var max_health := MAX_HEALTH
 var paper_wrap := PaperWrap.new()
 var regeneration := preload("res://scripts/health_regeneration.gd").new()
 var lives_remaining := 1
@@ -164,7 +165,7 @@ func _physics_process(delta: float) -> void:
 	if not is_alive or not game or game.round_over or game.navigation_pending:
 		return
 	_animate_status(delta)
-	health = regeneration.tick(delta, health, is_alive)
+	health = regeneration.tick(delta, health, is_alive, max_health)
 	if not is_on_floor():
 		velocity.y -= gravity * delta
 	retarget_time -= delta
@@ -188,7 +189,7 @@ func _physics_process(delta: float) -> void:
 		memory_time = 4.0
 		destination = target.global_position
 		behavior = "engage"
-		if health <= 44:
+		if health <= max_health * .44:
 			var cover: Vector3 = game.find_cover_position(global_position,target.global_position)
 			if cover.distance_to(global_position) > 0.8:
 				destination = cover
@@ -248,6 +249,7 @@ func get_network_state() -> Dictionary:
 		"position": global_position,
 		"yaw": rotation.y,
 		"health": health,
+		"max_health": max_health,
 		"lives": lives_remaining,
 		"alive": is_alive,
 		"weapon": current_weapon,
@@ -264,6 +266,7 @@ func apply_network_state(state: Dictionary) -> void:
 	elif not state.alive and is_alive:
 		_fall()
 	health = state.health
+	max_health = int(state.get("max_health",MAX_HEALTH))
 	lives_remaining = state.lives
 	spawn_protection_remaining = state.protection
 	paper_wrap.set_remaining(float(state.get("paper_wrap", 0.0)))
@@ -430,7 +433,7 @@ func _choose_toilet_objective() -> void:
 		for index in 8:
 			var angle := TAU * float(index) / 8.0
 			var approach: Vector3 = toilet.global_position + Vector3(sin(angle), 0.0, cos(angle)) * 1.15
-			approach.y = 0.05
+			approach.y = toilet.global_position.y + .05
 			if not _can_stand_at(approach) or not _toilet_visible_from(toilet, approach):
 				continue
 			var path: PackedVector3Array = game.find_apartment_path(global_position, approach)
@@ -568,7 +571,7 @@ func respawn_at(spawn_position: Vector3, yaw: float) -> void:
 	spawn_protection_remaining = SPAWN_GRACE
 	spawn_ring.visible = true
 	reaction_time = reaction_delay()
-	health = MAX_HEALTH
+	health = max_health
 	regeneration.reset()
 	paper_wrap.set_remaining(0.0)
 	is_alive = true

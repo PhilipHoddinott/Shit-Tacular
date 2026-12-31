@@ -10,7 +10,7 @@ static func build(g: Node3D) -> void:
 		g._create_child_box(sign, Vector3.ZERO, Vector3(0.94, 0.44, 0.04), g._material(Color("ffc95c"), 0.85), false)
 		g._create_child_box(sign, Vector3(0, -0.42, 0.025), Vector3(0.04, 0.42, 0.04), g.dark_material, false)
 		var slogans := ["ROYAL FLUSH", "LOOT LOO", "FINAL FRONTIER"]
-		label(sign, "%02d  %s\nFLUSH FOR LOOT" % [toilet.toilet_id, slogans[toilet.toilet_id - 1]], Vector3(0, 0, -0.027), PI, 32, Color("30233a"), 0.0025)
+		label(sign, "%02d  %s\nFLUSH FOR LOOT" % [toilet.toilet_id, slogans[(toilet.toilet_id - 1) % slogans.size()]], Vector3(0, 0, -0.027), PI, 32, Color("30233a"), 0.0025)
 		add_wobble(sign)
 	# Place compact cabinets inside rooms, away from doors and known spawns.
 	var spots: Array[Vector3] = []

@@ -87,7 +87,7 @@ static func spawns(map_name: String) -> Array[Vector3]:
 	return result
 
 
-static func build(game: Node3D, map_name: String) -> void:
+static func build(game: Node3D, map_name: String, connected: bool = false) -> void:
 	var floor_index := MAPS.find(map_name)
 	var floor_finish: StandardMaterial3D = game.ApartmentMaterials.surface("wood", Color("cda879"), .78)
 	if floor_index == 0:
@@ -98,8 +98,15 @@ static func build(game: Node3D, map_name: String) -> void:
 	for bounds in [Rect2(230,159,1240,957), Rect2(655,1116,390,71)]:
 		if bounds.position.y >= 1116 and floor_index == 0:
 			break
-		slab(game, "Floor", bounds, -.08, .16, floor_finish, true)
-		slab(game, "Ceiling", bounds, HEIGHT + .06, .12, game.white_material, false)
+		if connected and bounds.position.y < 1116:
+			var hole := Rect2(903,604,130,370)
+			for piece in cut_hole(bounds, hole) if floor_index > 0 else [bounds]:
+				slab(game, "Floor", piece, -.08, .16, floor_finish, true)
+			for piece in cut_hole(bounds, hole) if floor_index < 2 else [bounds]:
+				slab(game, "Ceiling", piece, HEIGHT + .06, .12, game.white_material, false)
+		else:
+			slab(game, "Floor", bounds, -.08, .16, floor_finish, true)
+			slab(game, "Ceiling", bounds, HEIGHT + .06, .12, game.white_material, false)
 	var outline: Array = BOUNDARIES[floor_index]
 	for i in outline.size():
 		var a: Array = outline[i]
@@ -107,7 +114,9 @@ static func build(game: Node3D, map_name: String) -> void:
 		add_wall(game, [a[0], a[1], b[0], b[1]], .42, paint)
 	for segment in PARTITIONS[floor_index]:
 		add_wall(game, segment, .18, paint)
-	if floor_index == 1:
+	if connected:
+		pass
+	elif floor_index == 1:
 		slab(game, "StairBoundary", STAIRS[floor_index], HEIGHT * .5, HEIGHT, colors.steel, true).hide()
 	else:
 		slab(game, "ClosedStairwell", STAIRS[floor_index], HEIGHT * .5, HEIGHT, colors.steel, true)
@@ -139,7 +148,7 @@ static func build(game: Node3D, map_name: String) -> void:
 			game._create_sofa(point(815, 233) / game.APARTMENT_SCALE, PI, Color("426966"))
 		1:
 			furnish_first_floor(game)
-			furnish_entry_and_stairs(game, colors.blue)
+			furnish_entry_and_stairs(game, colors.blue, not connected)
 			furnish_tv_and_music_rooms(game, colors.blue)
 		2:
 			for bed in [[378,834,0.0],[1325,366,-PI*.5],[1351,830,-PI*.5]]:
@@ -275,7 +284,7 @@ static func pendant(game: Node3D, location: Vector3, brass: StandardMaterial3D, 
 	fixture.add_child(light)
 
 
-static func furnish_entry_and_stairs(game: Node3D, blue: StandardMaterial3D) -> void:
+static func furnish_entry_and_stairs(game: Node3D, blue: StandardMaterial3D, decorative_stairs: bool = true) -> void:
 	var props = game.PhotoHouse
 	var door: Node3D = game.get_node("FrontDoor")
 	var ivory: StandardMaterial3D = game._material(Color("f0e6d3"), .81)
@@ -303,6 +312,8 @@ static func furnish_entry_and_stairs(game: Node3D, blue: StandardMaterial3D) -> 
 	slab(game, "ShoeBench", Rect2(251,794,108,41), .23, .46, ivory, true)
 	props.frame(game, point(662, 702) + Vector3.UP * 1.68, -PI * .5, Vector2(.54,.59), 9)
 
+	if not decorative_stairs:
+		return
 	var pink: StandardMaterial3D = game.ApartmentMaterials.surface("fabric", Color("b8817b"), .95)
 	var burgundy: StandardMaterial3D = game._material(Color("834748"), .95)
 	var treads: StandardMaterial3D = game.ApartmentMaterials.surface("wood", Color("bb9266"), .76)
@@ -421,6 +432,13 @@ static func floral_rug(game: Node3D) -> StandardMaterial3D:
 	return material
 
 
+static func cut_hole(bounds: Rect2, hole: Rect2) -> Array[Rect2]:
+	return [Rect2(bounds.position, Vector2(bounds.size.x,hole.position.y-bounds.position.y)),
+		Rect2(bounds.position.x,hole.end.y,bounds.size.x,bounds.end.y-hole.end.y),
+		Rect2(bounds.position.x,hole.position.y,hole.position.x-bounds.position.x,hole.size.y),
+		Rect2(hole.end.x,hole.position.y,bounds.end.x-hole.end.x,hole.size.y)]
+
+
 static func slab(game: Node3D, prop_name: String, bounds: Rect2, y: float, height: float, mat: StandardMaterial3D, solid: bool) -> Node3D:
 	var center := bounds.get_center()
 	return game._create_box(prop_name, point(center.x, center.y) + Vector3.UP * y,
@@ -449,6 +467,7 @@ static func map_overlay(game: Node3D, floor_index: int) -> void:
 	drawing.load_svg_from_string(svg + "</svg>")
 	var overlay := MeshInstance3D.new()
 	overlay.name = "FloorplanOverlay"
+	overlay.set_meta("floorplan_overlay",true)
 	var plane := PlaneMesh.new()
 	plane.size = SIZE
 	overlay.mesh = plane

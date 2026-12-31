@@ -9,11 +9,13 @@ const ApartmentMaterials = preload("res://scripts/apartment_materials.gd")
 const SecondFloor = preload("res://scripts/second_floor.gd")
 const PhotoHouse = preload("res://scripts/photo_house.gd")
 const ColonialHouse = preload("res://scripts/colonial_house.gd")
+const FullHouse = preload("res://scripts/full_house.gd")
 const SingleplayerCombat = preload("res://scripts/singleplayer_combat.gd")
 const ApartmentPolish = preload("res://scripts/apartment_polish.gd")
 const LivingRoomVisuals = preload("res://scripts/living_room_visuals.gd")
 const RoundStats = preload("res://scripts/round_stats.gd")
 const PaperGrenade = preload("res://scripts/paper_grenade.gd")
+const PoopGrenade = preload("res://scripts/poop_grenade.gd")
 
 const APARTMENT_SCALE := 2.0
 const PLAN_SCALE := 0.02 * APARTMENT_SCALE
@@ -25,7 +27,8 @@ const MIN_NETWORK_PLAYERS := 2
 const MAX_NETWORK_PLAYERS := 8
 const LIFE_OPTIONS := [1, 2, 3, 5]
 const MAX_NETWORK_LIVES := 99
-const FLOOR_PLANS := ["basment", "2nd floor", "Photo House"] + ColonialHouse.MAPS
+const FLOOR_PLANS := ["basment", "2nd floor", "Photo House", FullHouse.NAME] + ColonialHouse.MAPS
+const HEALTH_OPTIONS := [50,100,150,200,300,500]
 const BOT_COLORS := [Color("e05a4f"), Color("4f83dc"), Color("d4a83f")]
 const PLAYERS_WIN := -1
 const BOTS_WIN := -2
@@ -53,6 +56,8 @@ var ui_status: Label
 var replay_button: Button
 var lives_selector: OptionButton
 var player_lives_selector: OptionButton
+var player_health_selector: OptionButton
+var bot_health_selector: OptionButton
 var floor_selector: OptionButton
 var difficulty_selector: OptionButton
 var selected_difficulty := "normal"
@@ -94,7 +99,9 @@ var results_network_rules: HBoxContainer
 var results_stats_grid: GridContainer
 var selected_lives := 1
 var selected_player_lives := 1
-var selected_grenades := false
+var selected_grenades := true
+var selected_player_health := 100
+var selected_bot_health := 100
 var grenades_enabled := false
 var grenade_serial := 0
 var selected_network_lives := 1
@@ -143,13 +150,25 @@ func _ready() -> void:
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
 	_setup_materials()
 	var launch_photo_house := "--photo-house" in OS.get_cmdline_user_args() or "--play-photo-house" in OS.get_cmdline_user_args()
-	_load_floor_plan("Photo House" if launch_photo_house else ("2nd floor" if "--second-floor" in OS.get_cmdline_user_args() else "basment"))
+	_load_floor_plan(FullHouse.NAME if "--full-house" in OS.get_cmdline_user_args() else ("Photo House" if launch_photo_house else ("2nd floor" if "--second-floor" in OS.get_cmdline_user_args() else "basment")))
 	selected_network_map = selected_floor_plan
 	_create_ui()
 	Settings.changed.connect(_apply_floor_style)
 	Diagnostics.log_event("game_scene_ready", {"qa_mode": not OS.get_cmdline_user_args().is_empty()})
 	_trace_bazooka("trace_enabled")
-	if "--play-photo-house" in OS.get_cmdline_user_args():
+	if "--qa-house-host" in OS.get_cmdline_user_args() or "--qa-house-client" in OS.get_cmdline_user_args():
+		qa_runner = preload("res://tools/test_house_network.gd").new()
+		qa_runner.run.call_deferred(self)
+	elif "--qa-full-house" in OS.get_cmdline_user_args():
+		qa_runner = preload("res://tools/test_full_house.gd").new()
+		qa_runner.run.call_deferred(self)
+	elif "--play-full-house" in OS.get_cmdline_user_args():
+		_load_floor_plan(FullHouse.NAME)
+		selected_player_lives = 5
+		_start_round()
+		player.position = ColonialHouse.point(850,1050)+Vector3.UP*(FullHouse.LEVEL_HEIGHT+.05)
+		_open_photo_house_preview.call_deferred()
+	elif "--play-photo-house" in OS.get_cmdline_user_args():
 		selected_player_lives = 5
 		player_lives_selector.select(LIFE_OPTIONS.find(5))
 		_start_round()
@@ -225,8 +244,8 @@ func _process(delta: float) -> void:
 	if player and is_instance_valid(player):
 		ui_prompt.text = player.get_interaction_prompt()
 		ui_grenades.visible = grenades_enabled and player.is_alive
-		ui_grenades.text = "G  ·  TOILET PAPER  %d%s" % [
-			player.grenade_count, "    WRAPPED" if player.paper_wrap.remaining > 0.0 else ""
+		ui_grenades.text = "G  TP %d   H  POOP %d   +1 EACH IN %ds%s" % [
+			player.grenade_count, player.poop_grenade_count, ceili(player.grenade_recharge_remaining), "  WRAPPED" if player.paper_wrap.remaining > 0.0 else ""
 		]
 		if network_match_started and not player.is_alive and player.lives_remaining == 0:
 			ui_prompt.text = "OUT OF LIVES · WAITING FOR MATCH TO END"
@@ -821,7 +840,9 @@ func _load_floor_plan(map_name: String) -> void:
 	selected_floor_plan = map_name if map_name in FLOOR_PLANS else "basment"
 	var existing := get_children()
 	_setup_world()
-	if selected_floor_plan == "Photo House":
+	if selected_floor_plan == FullHouse.NAME:
+		FullHouse.build(self)
+	elif selected_floor_plan == "Photo House":
 		PhotoHouse.build(self)
 	elif selected_floor_plan in ColonialHouse.MAPS:
 		ColonialHouse.build(self, selected_floor_plan)
@@ -867,7 +888,7 @@ func _test_floor_plans() -> void:
 		assert(get_node_or_null("FloorplanOverlay") != null, "Both maps must display their floor plan")
 		var expected_chairs := 0 if map_name in [ColonialHouse.MAPS[0], ColonialHouse.MAPS[2]] else 4
 		assert(get_tree().get_nodes_in_group("sittable_chairs").size() == expected_chairs, "Switching maps must replace furniture")
-		assert(get_toilets().size() == 3, "Each map must provide three toilets")
+		assert(get_toilets().size() == (9 if map_name == FullHouse.NAME else 3), "Each floor must provide three toilets")
 		assert(nav_graph.get_point_count() > 0, "Each map requires navigation")
 		var origin_id := nav_graph.get_closest_point(_network_spawn_positions()[0])
 		for position in positions:
@@ -1291,7 +1312,7 @@ func get_toilets() -> Array[Node3D]:
 
 
 func _build_optional_floor_finishes() -> void:
-	if selected_floor_plan == "Photo House" or selected_floor_plan in ColonialHouse.MAPS:
+	if selected_floor_plan in ["Photo House",FullHouse.NAME] or selected_floor_plan in ColonialHouse.MAPS:
 		return
 	var before := get_children()
 	if selected_floor_plan == "basment":
@@ -1310,7 +1331,7 @@ func _build_optional_floor_finishes() -> void:
 func _apply_floor_style() -> void:
 	var overlay := get_node_or_null("FloorplanOverlay") as Node3D
 	if overlay:
-		overlay.visible = selected_floor_plan != "Photo House" and selected_floor_plan not in ColonialHouse.MAPS and (Settings.floorplan_floor or network_match_started)
+		overlay.visible = selected_floor_plan not in ["Photo House",FullHouse.NAME] and selected_floor_plan not in ColonialHouse.MAPS and (Settings.floorplan_floor or network_match_started)
 	for finish in get_tree().get_nodes_in_group("optional_room_floors"):
 		finish.visible = not Settings.floorplan_floor and not network_match_started
 
@@ -1331,6 +1352,8 @@ func _start_round() -> void:
 	var human_lives := selected_network_lives if bot_lobby_active else selected_player_lives
 	var bot_lives := selected_network_lives if bot_lobby_active else selected_lives
 	round_stats.start(selected_floor_plan, selected_difficulty, bot_lives, human_lives)
+	if selected_player_health != 100 or selected_bot_health != 100 or selected_grenades:
+		round_stats.record_key += "_hp_%d_%d_grenades_%s" % [selected_player_health,selected_bot_health,selected_grenades]
 	if loss_root:
 		loss_root.visible = false
 	round_serial += 1
@@ -1357,6 +1380,8 @@ func _start_round() -> void:
 	player = PlayerScript.new() as FpsPlayer
 	player.name = "Player"
 	player.game = self
+	player.max_health = selected_player_health
+	player.health = selected_player_health
 	player.lives_remaining = human_lives
 	player.position = available_spawns.pop_back()
 	player.health_changed.connect(_on_player_health_changed)
@@ -1370,7 +1395,7 @@ func _start_round() -> void:
 	for index in BOT_COLORS.size():
 		_spawn_bot(index, bot_lives, available_spawns.pop_back())
 
-	ui_health.text = "HEALTH  100"
+	ui_health.text = "HEALTH  %d / %d" % [player.health,player.max_health]
 	ui_health.modulate = Color.WHITE
 	combat_feedback.hit_time = 0.0
 	combat_feedback.damage_time = 0.0
@@ -1385,6 +1410,8 @@ func _spawn_bot(index: int, lives: int, spawn: Vector3, replica: bool = false) -
 	var bot := BotScript.new() as ApartmentBot
 	bot.setup(index + 1, BOT_COLORS[index])
 	bot.game = self
+	bot.max_health = selected_bot_health
+	bot.health = selected_bot_health
 	bot.difficulty = selected_difficulty
 	bot.lives_remaining = lives
 	bot.position = spawn
@@ -1617,9 +1644,9 @@ func _add_stats_row(values: Array, header: bool) -> void:
 		results_stats_grid.add_child(label)
 
 
-func _on_player_health_changed(current: int, _maximum: int) -> void:
-	ui_health.text = "HEALTH  %d" % current
-	ui_health.modulate = Color("ff6565") if current <= 30 else Color.WHITE
+func _on_player_health_changed(current: int, maximum: int) -> void:
+	ui_health.text = "HEALTH  %d / %d" % [current,maximum]
+	ui_health.modulate = Color("ff6565") if current <= maximum*.3 else Color.WHITE
 	if not network_match_started and current <= 0 and not death_menu_pending and is_instance_valid(player) and player.lives_remaining <= 1:
 		death_menu_pending = true
 		round_over = true
@@ -1753,7 +1780,7 @@ func _show_spawn_controls() -> void:
 	var movement := "WASD  Move     Mouse  Look     Shift  Sprint     Space  Jump     LMB  Fire     RMB  Aim"
 	var actions := "B  Knife     E  Use / Stand"
 	if grenades_enabled:
-		actions += "     G  Throw Grenade"
+		actions += "     G  Toilet Paper     H  Sticky Poop"
 	actions += "     Esc  " + ("Toggle Mouse" if network_match_started else "Pause")
 	actions += "     M  Music"
 	if not network_match_started or is_network_host:
@@ -1955,7 +1982,7 @@ func _create_main_menu(canvas: CanvasLayer) -> void:
 	menu_root.add_child(panel)
 
 	var content := VBoxContainer.new()
-	content.add_theme_constant_override("separation", 8)
+	content.add_theme_constant_override("separation", 5)
 	content.set_anchors_and_offsets_preset(Control.PRESET_FULL_RECT)
 	content.offset_left = 52
 	content.offset_top = 38
@@ -1966,7 +1993,7 @@ func _create_main_menu(canvas: CanvasLayer) -> void:
 	var title := Label.new()
 	title.text = "SHIT-TACULAR"
 	title.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
-	title.add_theme_font_size_override("font_size", 52)
+	title.add_theme_font_size_override("font_size", 42)
 	title.add_theme_color_override("font_color", Color("ff45dc"))
 	title.add_theme_color_override("font_shadow_color", Color(0, 0, 0, 0.9))
 	title.add_theme_constant_override("shadow_offset_x", 4)
@@ -1992,7 +2019,7 @@ func _create_main_menu(canvas: CanvasLayer) -> void:
 	player_lives_label.add_theme_font_size_override("font_size", 16)
 	lives_row.add_child(player_lives_label)
 	player_lives_selector = OptionButton.new()
-	player_lives_selector.custom_minimum_size = Vector2(65, 50)
+	player_lives_selector.custom_minimum_size = Vector2(65, 36)
 	player_lives_selector.tooltip_text = "Your lives per single-player round"
 	for life_count in LIFE_OPTIONS:
 		player_lives_selector.add_item(str(life_count))
@@ -2007,7 +2034,7 @@ func _create_main_menu(canvas: CanvasLayer) -> void:
 	lives_label.add_theme_color_override("font_color", Color("f7d7f3"))
 	lives_row.add_child(lives_label)
 	lives_selector = OptionButton.new()
-	lives_selector.custom_minimum_size = Vector2(65, 50)
+	lives_selector.custom_minimum_size = Vector2(65, 36)
 	lives_selector.tooltip_text = "Lives for each bot"
 	lives_selector.add_theme_font_size_override("font_size", 19)
 	for life_count in LIFE_OPTIONS:
@@ -2017,13 +2044,30 @@ func _create_main_menu(canvas: CanvasLayer) -> void:
 	lives_selector.item_selected.connect(_on_lives_selected)
 	lives_row.add_child(lives_selector)
 	content.add_child(lives_row)
+	var health_row := HBoxContainer.new()
+	health_row.add_theme_constant_override("separation",12)
+	var player_hp_label := Label.new()
+	player_hp_label.text = "PLAYER MAX HP"
+	player_hp_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	health_row.add_child(player_hp_label)
+	player_health_selector = _health_selector(selected_player_health)
+	player_health_selector.item_selected.connect(func(index: int): selected_player_health = HEALTH_OPTIONS[index])
+	health_row.add_child(player_health_selector)
+	var bot_hp_label := Label.new()
+	bot_hp_label.text = "BOT MAX HP"
+	bot_hp_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
+	health_row.add_child(bot_hp_label)
+	bot_health_selector = _health_selector(selected_bot_health)
+	bot_health_selector.item_selected.connect(func(index: int): selected_bot_health = HEALTH_OPTIONS[index])
+	health_row.add_child(bot_health_selector)
+	content.add_child(health_row)
 	var floor_row := HBoxContainer.new()
 	var floor_label := Label.new()
 	floor_label.text = "FLOOR PLAN"
 	floor_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	floor_row.add_child(floor_label)
 	floor_selector = OptionButton.new()
-	floor_selector.custom_minimum_size = Vector2(180,45)
+	floor_selector.custom_minimum_size = Vector2(270,36)
 	for floor_plan in FLOOR_PLANS:
 		floor_selector.add_item(floor_plan)
 	floor_selector.select(FLOOR_PLANS.find(selected_floor_plan))
@@ -2040,7 +2084,7 @@ func _create_main_menu(canvas: CanvasLayer) -> void:
 	difficulty_label.size_flags_horizontal = Control.SIZE_EXPAND_FILL
 	difficulty_row.add_child(difficulty_label)
 	difficulty_selector = OptionButton.new()
-	difficulty_selector.custom_minimum_size = Vector2(180, 40)
+	difficulty_selector.custom_minimum_size = Vector2(180, 34)
 	for level in ["Easy", "Normal", "Hard"]:
 		difficulty_selector.add_item(level)
 	difficulty_selector.select(1)
@@ -2049,38 +2093,50 @@ func _create_main_menu(canvas: CanvasLayer) -> void:
 	content.add_child(difficulty_row)
 
 	var grenade_toggle := CheckBox.new()
-	grenade_toggle.text = "TOILET PAPER GRENADES"
-	grenade_toggle.tooltip_text = "Start each life with one roll. Flush toilets to get more."
+	grenade_toggle.text = "GRENADES: TOILET PAPER + STICKY POOP"
+	grenade_toggle.tooltip_text = "Start with 3 each. +1 each every 15 seconds. Flush for +3 each. Poop deals 50% of maximum health."
+	grenade_toggle.set_pressed_no_signal(selected_grenades)
 	grenade_toggle.toggled.connect(func(enabled: bool): selected_grenades = enabled)
 	content.add_child(grenade_toggle)
 
 	var single_player := _menu_button("SINGLE PLAYER")
+	single_player.custom_minimum_size.y = 50
 	single_player.pressed.connect(_on_single_player_pressed)
 	content.add_child(single_player)
 
 	var multiplayer := _menu_button("MULTIPLAYER")
+	multiplayer.custom_minimum_size.y = 50
 	multiplayer.pressed.connect(_show_multiplayer_menu)
 	content.add_child(multiplayer)
 	var settings_button := _menu_button("SETTINGS")
-	settings_button.custom_minimum_size.y = 44
+	settings_button.custom_minimum_size.y = 36
 	settings_button.add_theme_font_size_override("font_size", 18)
 	settings_button.pressed.connect(func(): pause_menu.open_settings())
 	content.add_child(settings_button)
 
 	crash_logs_button = _menu_button("OPEN CRASH LOGS")
-	crash_logs_button.custom_minimum_size.y = 48
+	crash_logs_button.custom_minimum_size.y = 36
 	crash_logs_button.add_theme_font_size_override("font_size", 17)
 	crash_logs_button.tooltip_text = Diagnostics.get_log_directory()
 	crash_logs_button.pressed.connect(_on_open_crash_logs_pressed)
 	content.add_child(crash_logs_button)
 
 	var note := Label.new()
-	note.text = "Choose your lives and each bot's lives independently.\nFlush all three toilets for the rainbow rifle."
+	note.text = "Choose your lives and health independently.\nFlush three different toilets for the rainbow rifle."
 	note.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
 	note.autowrap_mode = TextServer.AUTOWRAP_WORD_SMART
 	note.add_theme_font_size_override("font_size", 15)
 	note.add_theme_color_override("font_color", Color("c8bdd0"))
 	content.add_child(note)
+
+
+func _health_selector(value: int) -> OptionButton:
+	var selector := OptionButton.new()
+	selector.custom_minimum_size = Vector2(70,36)
+	for hp in HEALTH_OPTIONS:
+		selector.add_item(str(hp))
+	selector.select(HEALTH_OPTIONS.find(value))
+	return selector
 
 
 func _create_multiplayer_menu(canvas: CanvasLayer) -> void:
@@ -2543,7 +2599,7 @@ func _receive_lobby_state(players: Dictionary, player_limit: int, lives: int, ma
 	lobby_roster.text = "LOBBY  %d / %d  ·  %s  ·  %s  ·  %d %s PER PLAYER\n%s%s" % [
 		lobby_players.size(), player_limit, "CO-OP VS BOTS" if coop else "FREE-FOR-ALL",
 		map_name, lives, "LIFE" if lives == 1 else "LIVES",
-		"TP GRENADES ON  ·  " if with_grenades else "", "  •  ".join(names)
+		"TP + POOP GRENADES ON  ·  " if with_grenades else "", "  •  ".join(names)
 	]
 	if is_network_host:
 		_refresh_host_network_status(lan_address)
@@ -2576,7 +2632,7 @@ func _start_network_match() -> void:
 	available_spawns.shuffle()
 	var spawn_count := peer_ids.size() + (BOT_COLORS.size() if selected_network_coop else 0)
 	var chosen_spawns := available_spawns.slice(0, spawn_count)
-	_begin_network_match.rpc(network_round_id + 1, peer_ids, lobby_players, selected_network_lives, chosen_spawns, selected_network_map, selected_network_coop, selected_grenades)
+	_begin_network_match.rpc(network_round_id + 1, peer_ids, lobby_players, selected_network_lives, chosen_spawns, selected_network_map, selected_network_coop, selected_grenades, selected_player_health, selected_bot_health)
 
 
 func _start_bot_lobby_match() -> void:
@@ -2591,7 +2647,7 @@ func _start_bot_lobby_match() -> void:
 
 
 @rpc("authority", "call_local", "reliable")
-func _begin_network_match(match_id: int, peer_ids: Array, player_names: Dictionary, lives: int, chosen_spawns: Array, map_name: String, coop: bool, with_grenades: bool = false) -> void:
+func _begin_network_match(match_id: int, peer_ids: Array, player_names: Dictionary, lives: int, chosen_spawns: Array, map_name: String, coop: bool, with_grenades: bool = false, player_hp: int = 100, bot_hp: int = 100) -> void:
 	if not multiplayer.get_unique_id() in peer_ids:
 		return
 	if pause_menu:
@@ -2604,6 +2660,8 @@ func _begin_network_match(match_id: int, peer_ids: Array, player_names: Dictiona
 	network_match_started = true
 	network_coop = coop
 	grenades_enabled = with_grenades
+	selected_player_health = clampi(player_hp,25,1000)
+	selected_bot_health = clampi(bot_hp,25,1000)
 	bot_lobby_active = false
 	network_round_id = match_id
 	round_over = false
@@ -2625,6 +2683,8 @@ func _begin_network_match(match_id: int, peer_ids: Array, player_names: Dictiona
 		var network_player := NetworkPlayerScript.new() as NetworkFpsPlayer
 		network_player.setup_network(id, str(player_names[id]), self, chosen_spawns[index])
 		network_player.game = self
+		network_player.max_health = selected_player_health
+		network_player.health = selected_player_health
 		network_player.lives_remaining = lives
 		add_child(network_player)
 		combatants.append(network_player)
@@ -2647,7 +2707,7 @@ func _begin_network_match(match_id: int, peer_ids: Array, player_names: Dictiona
 		player.powerup_activated.connect(_on_powerup_activated)
 		player.respawned.connect(_show_spawn_controls)
 		_show_spawn_controls()
-	ui_health.text = "HEALTH  100"
+	ui_health.text = "HEALTH  %d / %d" % [selected_player_health,selected_player_health]
 	ui_health.modulate = Color.WHITE
 	combat_feedback.hit_time = 0.0
 	combat_feedback.damage_time = 0.0
@@ -2661,6 +2721,12 @@ func _begin_network_match(match_id: int, peer_ids: Array, player_names: Dictiona
 
 func _network_spawn_positions(map_name: String = "") -> Array[Vector3]:
 	var floor_plan := selected_floor_plan if map_name.is_empty() else map_name
+	if floor_plan == FullHouse.NAME:
+		var all_spawns := FullHouse.spawns()
+		var spread: Array[Vector3] = []
+		for i in [0,1,4,5,8,9,2,10]:
+			spread.append(all_spawns[i])
+		return spread
 	if floor_plan in ColonialHouse.MAPS:
 		return ColonialHouse.spawns(floor_plan).slice(0, 8)
 	if floor_plan == "Photo House":
@@ -2676,6 +2742,8 @@ func _network_spawn_positions(map_name: String = "") -> Array[Vector3]:
 
 
 func _coop_spawn_positions(map_name: String) -> Array[Vector3]:
+	if map_name == FullHouse.NAME:
+		return FullHouse.spawns()
 	if map_name in ColonialHouse.MAPS:
 		return ColonialHouse.spawns(map_name)
 	var positions := _network_spawn_positions(map_name)
@@ -2716,7 +2784,7 @@ func _server_receive_input(match_id: int, move_input: Vector2, sprinting: bool, 
 func _server_receive_action(match_id: int, action: String) -> void:
 	if not multiplayer.is_server() or not network_match_started or round_over or match_id != network_round_id:
 		return
-	if action not in ["jump", "interact", "knife", "throw_grenade"]:
+	if action not in ["jump", "interact", "knife", "throw_grenade", "throw_poop_grenade"]:
 		return
 	var sender_id := multiplayer.get_remote_sender_id()
 	var sender_player := network_players.get(sender_id) as NetworkFpsPlayer
@@ -2735,18 +2803,25 @@ func _broadcast_network_state() -> void:
 			"yaw": network_player.rotation.y,
 			"pitch": network_player.neck.rotation.x,
 			"health": network_player.health,
+			"max_health": network_player.max_health,
 			"lives": network_player.lives_remaining,
 			"alive": network_player.is_alive,
 			"damage": network_player.damage,
 			"weapon": network_player.current_weapon,
 			"toilets": network_player.flushed_toilets.keys(),
 			"grenades": network_player.grenade_count,
+			"poop_grenades": network_player.poop_grenade_count,
+			"grenade_recharge": network_player.grenade_recharge_remaining,
 			"paper_wrap": network_player.paper_wrap.remaining
 		}
 	var bot_states: Array = []
 	for bot in network_bots:
 		bot_states.append(bot.get_network_state())
-	_receive_network_state.rpc(network_round_id, state, bot_states)
+	# Keep each unreliable update below ENet's packet size even in an eight-player lobby.
+	for id in state:
+		_receive_network_state.rpc(network_round_id, {id:state[id]}, [])
+	if not bot_states.is_empty():
+		_receive_network_state.rpc(network_round_id, {}, bot_states)
 
 
 @rpc("authority", "call_remote", "unreliable_ordered", 1)
@@ -2757,7 +2832,7 @@ func _receive_network_state(match_id: int, state: Dictionary, bot_states: Array)
 		var network_player := network_players.get(id) as NetworkFpsPlayer
 		if network_player:
 			network_player.apply_network_state(state[id])
-	for index in network_bots.size():
+	for index in mini(network_bots.size(),bot_states.size()):
 		network_bots[index].apply_network_state(bot_states[index])
 
 
@@ -3090,6 +3165,63 @@ func spawn_impact(position: Vector3, normal: Vector3, powered_up: bool) -> void:
 		_spawn_network_impact.rpc(position, normal, powered_up)
 
 
+func throw_poop_grenade(thrower: FpsPlayer, origin: Vector3, aim: Vector3) -> void:
+	grenade_serial += 1
+	var launch := PaperGrenade.launch_velocity(aim)
+	PoopGrenade.new().setup(self,grenade_serial,origin,launch,thrower)
+	PoopGrenade.show_throw_puffs(self,origin+aim*.6)
+	if network_match_started:
+		_receive_poop_throw.rpc(network_round_id,grenade_serial,origin,launch)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _receive_poop_throw(match_id: int, id: int, origin: Vector3, launch: Vector3) -> void:
+	if network_match_started and match_id == network_round_id and not round_over:
+		PoopGrenade.new().setup(self,id,origin,launch,null)
+		PoopGrenade.show_throw_puffs(self,origin)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _receive_poop_stick(match_id: int, id: int, p: Vector3, normal: Vector3, target_path: NodePath) -> void:
+	if not network_match_started or match_id != network_round_id or round_over:
+		return
+	var grenade := get_node_or_null("PoopGrenade_%d" % id)
+	if grenade:
+		grenade.stick(p,normal,get_node_or_null(target_path) as Node3D if not target_path.is_empty() else null)
+
+
+func burst_poop_grenade(grenade: Node3D) -> void:
+	if round_over or (network_match_started and not multiplayer.is_server()):
+		return
+	var thrower: Node = grenade.owner_ref.get_ref() if grenade.owner_ref else null
+	var center: Vector3 = grenade.global_position
+	for target in combatants.duplicate():
+		if not is_instance_valid(target) or not target.is_alive or target == thrower or are_teammates(target,thrower):
+			continue
+		var torso: Vector3 = target.global_position + Vector3.UP*.75
+		if center.distance_squared_to(torso) > PoopGrenade.RADIUS**2:
+			continue
+		var ray := PhysicsRayQueryParameters3D.create(center,torso,1 | PaperGrenade.CEILING_LAYER)
+		ray.hit_from_inside = true
+		if not get_world_3d().direct_space_state.intersect_ray(ray).is_empty():
+			continue
+		var amount := maxi(1,roundi(target.max_health*PoopGrenade.DAMAGE_FRACTION))
+		SingleplayerCombat._apply_projectile_damage(self,target,thrower,amount,grenade.shot_id)
+	PoopGrenade.show_splash(self,center,grenade.impact_normal)
+	emit_world_sound("explosion",center)
+	if network_match_started:
+		_receive_poop_burst.rpc(network_round_id,grenade.grenade_id,center,grenade.impact_normal)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _receive_poop_burst(match_id: int, id: int, center: Vector3, normal: Vector3) -> void:
+	if network_match_started and match_id == network_round_id and not round_over:
+		var grenade := get_node_or_null("PoopGrenade_%d" % id)
+		if grenade:
+			grenade.queue_free()
+		PoopGrenade.show_splash(self,center,normal)
+
+
 func throw_paper_grenade(thrower: FpsPlayer, origin: Vector3, aim: Vector3) -> void:
 	grenade_serial += 1
 	var launch := PaperGrenade.launch_velocity(aim)
@@ -3262,6 +3394,9 @@ func _can_walk(from: Vector3, to: Vector3) -> bool:
 
 
 func _rebuild_walkable_navigation() -> void:
+	if selected_floor_plan == FullHouse.NAME:
+		FullHouse.rebuild_navigation(self)
+		return
 	navigation_pending = false
 	nav_graph.clear()
 	var cells: Dictionary = {}

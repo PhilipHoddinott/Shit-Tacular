@@ -29,8 +29,12 @@ const WEAPON_RAINBOW_RIFLE := "rainbow_rifle"
 const PaperWrap = preload("res://scripts/paper_wrap.gd")
 
 var health := MAX_HEALTH
+var max_health := MAX_HEALTH
 var paper_wrap := PaperWrap.new()
 var grenade_count := 0
+var poop_grenade_count := 0
+var grenade_recharge_remaining := 15.0
+var grenade_cooldown := 0.0
 var regeneration := preload("res://scripts/health_regeneration.gd").new()
 var damage := BASE_DAMAGE
 var current_weapon := WEAPON_PISTOL
@@ -270,6 +274,9 @@ func _physics_process(delta: float) -> void:
 		_swing_knife()
 	if input_enabled and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_just_pressed("throw_grenade"):
 		_throw_grenade()
+	if input_enabled and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_just_pressed("throw_poop_grenade"):
+		_throw_grenade("poop")
+	_tick_grenades(delta)
 	_tick_regeneration(delta)
 	fire_cooldown = maxf(fire_cooldown - delta, 0.0)
 	muzzle_flash.light_energy = move_toward(muzzle_flash.light_energy, 0.0, delta * 30.0)
@@ -436,14 +443,30 @@ func _fire_bazooka(origin: Vector3, direction: Vector3) -> void:
 		game.spawn_rocket(origin, direction, self, damage)
 
 
-func _throw_grenade() -> void:
-	if can_throw_grenade():
-		grenade_count -= 1
-		game.throw_paper_grenade(self, camera.global_position, -camera.global_basis.z)
+func _throw_grenade(kind: String = "paper") -> void:
+	if can_throw_grenade(kind):
+		grenade_cooldown = .3
+		if kind == "poop":
+			poop_grenade_count -= 1
+			game.throw_poop_grenade(self, camera.global_position, -camera.global_basis.z)
+		else:
+			grenade_count -= 1
+			game.throw_paper_grenade(self, camera.global_position, -camera.global_basis.z)
 
 
-func can_throw_grenade() -> bool:
-	return game and game.grenades_enabled and not game.round_over and is_alive and grenade_count > 0
+func can_throw_grenade(kind: String = "paper") -> bool:
+	return game and game.grenades_enabled and not game.round_over and is_alive and grenade_cooldown <= 0 and (poop_grenade_count if kind == "poop" else grenade_count) > 0
+
+
+func _tick_grenades(delta: float) -> void:
+	grenade_cooldown = maxf(0,grenade_cooldown-delta)
+	if not game or not game.grenades_enabled or game.round_over or not is_alive:
+		return
+	grenade_recharge_remaining -= delta
+	while grenade_recharge_remaining <= 0:
+		grenade_recharge_remaining += 15.0
+		grenade_count += 1
+		poop_grenade_count += 1
 
 
 func apply_paper_wrap() -> void:
@@ -455,7 +478,10 @@ func apply_paper_wrap() -> void:
 
 func _reset_grenades() -> void:
 	paper_wrap.set_remaining(0.0)
-	grenade_count = 1 if game and game.grenades_enabled else 0
+	grenade_count = 3 if game and game.grenades_enabled else 0
+	poop_grenade_count = grenade_count
+	grenade_recharge_remaining = 15.0
+	grenade_cooldown = 0.0
 
 
 func _interact() -> void:
@@ -489,7 +515,8 @@ func register_toilet_flush(toilet_id: int) -> void:
 	if not is_alive or (game and game.round_over):
 		return
 	if game and game.grenades_enabled:
-		grenade_count += 1
+		grenade_count += 3
+		poop_grenade_count += 3
 	var reroll := can_reroll_weapon()
 	if flushed_toilets.has(toilet_id) and not reroll:
 		return
@@ -546,10 +573,10 @@ func stand_up() -> void:
 func _tick_regeneration(delta: float) -> void:
 	if game and game.round_over:
 		return
-	var next_health: int = regeneration.tick(delta, health, is_alive)
+	var next_health: int = regeneration.tick(delta, health, is_alive, max_health)
 	if next_health != health:
 		health = next_health
-		health_changed.emit(health, MAX_HEALTH)
+		health_changed.emit(health, max_health)
 
 
 func apply_damage(amount: int, _attacker: Node = null) -> void:
@@ -560,7 +587,7 @@ func apply_damage(amount: int, _attacker: Node = null) -> void:
 	health = maxi(health - amount, 0)
 	if game:
 		game.report_combat_hit(self, _attacker, health == 0, old_health - health)
-	health_changed.emit(health, MAX_HEALTH)
+	health_changed.emit(health, max_health)
 	if health <= 0:
 		if sitting and is_instance_valid(sitting_chair):
 			sitting_chair.release(self)
@@ -569,6 +596,7 @@ func apply_damage(amount: int, _attacker: Node = null) -> void:
 		is_alive = false
 		paper_wrap.set_remaining(0.0)
 		grenade_count = 0
+		poop_grenade_count = 0
 		input_enabled = false
 		collision_layer = 0
 		collision_mask = 0
@@ -583,7 +611,7 @@ func respawn_at(spawn_position: Vector3, yaw: float) -> void:
 		sitting_chair.release(self)
 	sitting = false
 	sitting_chair = null
-	health = MAX_HEALTH
+	health = max_health
 	regeneration.reset()
 	_reset_grenades()
 	is_alive = true
@@ -597,7 +625,7 @@ func respawn_at(spawn_position: Vector3, yaw: float) -> void:
 	neck.position.y = STANDING_CAMERA_HEIGHT
 	camera.current = true
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
-	health_changed.emit(health, MAX_HEALTH)
+	health_changed.emit(health, max_health)
 	respawned.emit()
 
 
