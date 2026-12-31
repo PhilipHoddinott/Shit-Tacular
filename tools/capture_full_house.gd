@@ -24,6 +24,12 @@ func run() -> void:
 	game.player.position = game.ColonialHouse.point(855,1075)+Vector3.UP*(game.FullHouse.LEVEL_HEIGHT+.05)
 	game.player.look_at(game.FullHouse.stair_point(1,.45))
 	await capture("full_house_stairs")
+	game.player.position = game.ColonialHouse.point(520,910)+Vector3.UP*(game.FullHouse.LEVEL_HEIGHT+.05)
+	game.player.look_at(game.ColonialHouse.point(520,740)+Vector3.UP*game.FullHouse.LEVEL_HEIGHT)
+	await capture("full_house_music_partition")
+	game.player.position = game.ColonialHouse.point(968,560)+Vector3.UP*(2*game.FullHouse.LEVEL_HEIGHT+.05)
+	game.player.look_at(game.FullHouse.stair_point(1,.65))
+	await capture("full_house_upstairs_stairwell")
 	for level in range(3):
 		game.player.position = game.FullHouse.spawns()[level*4]
 		game.minimap.refresh_map()
