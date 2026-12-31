@@ -5,6 +5,7 @@ signal health_changed(current: int, maximum: int)
 signal toilet_progress(current: int, total: int)
 signal powerup_activated
 signal died(combatant: Node)
+signal respawned
 
 const WALK_SPEED := 4.6
 const SPRINT_SPEED := 6.6
@@ -25,8 +26,11 @@ const WEAPON_SHOTGUN := "shotgun"
 const WEAPON_RIFLE := "rifle"
 const WEAPON_BAZOOKA := "bazooka"
 const WEAPON_RAINBOW_RIFLE := "rainbow_rifle"
+const PaperWrap = preload("res://scripts/paper_wrap.gd")
 
 var health := MAX_HEALTH
+var paper_wrap := PaperWrap.new()
+var grenade_count := 0
 var regeneration := preload("res://scripts/health_regeneration.gd").new()
 var damage := BASE_DAMAGE
 var current_weapon := WEAPON_PISTOL
@@ -57,6 +61,8 @@ func _ready() -> void:
 	collision_layer = 2
 	collision_mask = 1
 	floor_snap_length = 0.25
+	add_child(paper_wrap)
+	_reset_grenades()
 
 	var collider := CollisionShape3D.new()
 	var capsule := CapsuleShape3D.new()
@@ -248,7 +254,7 @@ func _add_weapon_cylinder(position: Vector3, radius: float, length: float, mater
 
 func _unhandled_input(event: InputEvent) -> void:
 	if event is InputEventMouseMotion and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and input_enabled:
-		var zoom_sensitivity := camera.fov / Settings.fov
+		var zoom_sensitivity := camera.fov / Settings.fov * paper_wrap.speed_multiplier()
 		rotate_y(-event.relative.x * MOUSE_SENSITIVITY * Settings.sensitivity * zoom_sensitivity)
 		neck.rotate_x(-event.relative.y * MOUSE_SENSITIVITY * Settings.sensitivity * zoom_sensitivity)
 		neck.rotation.x = clampf(neck.rotation.x, deg_to_rad(-88.0), deg_to_rad(88.0))
@@ -262,6 +268,8 @@ func _physics_process(delta: float) -> void:
 		return
 	if input_enabled and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_just_pressed("knife"):
 		_swing_knife()
+	if input_enabled and Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_just_pressed("throw_grenade"):
+		_throw_grenade()
 	_tick_regeneration(delta)
 	fire_cooldown = maxf(fire_cooldown - delta, 0.0)
 	muzzle_flash.light_energy = move_toward(muzzle_flash.light_energy, 0.0, delta * 30.0)
@@ -279,13 +287,13 @@ func _physics_process(delta: float) -> void:
 	if not is_on_floor():
 		velocity.y -= gravity * delta
 	if input_enabled and Input.is_action_just_pressed("jump") and is_on_floor():
-		velocity.y = JUMP_VELOCITY
+		velocity.y = JUMP_VELOCITY * paper_wrap.speed_multiplier()
 
 	var input_vector := Vector2.ZERO
 	if input_enabled:
 		input_vector = Input.get_vector("move_left", "move_right", "move_forward", "move_back")
 	var direction := (transform.basis * Vector3(input_vector.x, 0.0, input_vector.y)).normalized()
-	var target_speed := SPRINT_SPEED if Input.is_key_pressed(KEY_SHIFT) else WALK_SPEED
+	var target_speed := (SPRINT_SPEED if Input.is_key_pressed(KEY_SHIFT) else WALK_SPEED) * paper_wrap.speed_multiplier()
 	if direction:
 		velocity.x = move_toward(velocity.x, direction.x * target_speed, delta * 25.0)
 		velocity.z = move_toward(velocity.z, direction.z * target_speed, delta * 25.0)
@@ -428,6 +436,28 @@ func _fire_bazooka(origin: Vector3, direction: Vector3) -> void:
 		game.spawn_rocket(origin, direction, self, damage)
 
 
+func _throw_grenade() -> void:
+	if can_throw_grenade():
+		grenade_count -= 1
+		game.throw_paper_grenade(self, camera.global_position, -camera.global_basis.z)
+
+
+func can_throw_grenade() -> bool:
+	return game and game.grenades_enabled and not game.round_over and is_alive and grenade_count > 0
+
+
+func apply_paper_wrap() -> void:
+	if paper_wrap.remaining <= 0.0:
+		velocity.x *= PaperWrap.SLOWED_SPEED
+		velocity.z *= PaperWrap.SLOWED_SPEED
+	paper_wrap.set_remaining(PaperWrap.DURATION)
+
+
+func _reset_grenades() -> void:
+	paper_wrap.set_remaining(0.0)
+	grenade_count = 1 if game and game.grenades_enabled else 0
+
+
 func _interact() -> void:
 	var origin := camera.global_position
 	var end := origin + -camera.global_basis.z * INTERACT_DISTANCE
@@ -456,6 +486,10 @@ func get_interaction_prompt() -> String:
 
 
 func register_toilet_flush(toilet_id: int) -> void:
+	if not is_alive or (game and game.round_over):
+		return
+	if game and game.grenades_enabled:
+		grenade_count += 1
 	var reroll := can_reroll_weapon()
 	if flushed_toilets.has(toilet_id) and not reroll:
 		return
@@ -533,6 +567,8 @@ func apply_damage(amount: int, _attacker: Node = null) -> void:
 		sitting = false
 		sitting_chair = null
 		is_alive = false
+		paper_wrap.set_remaining(0.0)
+		grenade_count = 0
 		input_enabled = false
 		collision_layer = 0
 		collision_mask = 0
@@ -549,6 +585,7 @@ func respawn_at(spawn_position: Vector3, yaw: float) -> void:
 	sitting_chair = null
 	health = MAX_HEALTH
 	regeneration.reset()
+	_reset_grenades()
 	is_alive = true
 	input_enabled = true
 	collision_layer = 2
@@ -561,6 +598,7 @@ func respawn_at(spawn_position: Vector3, yaw: float) -> void:
 	camera.current = true
 	Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 	health_changed.emit(health, MAX_HEALTH)
+	respawned.emit()
 
 
 func combatant_name() -> String:

@@ -16,7 +16,7 @@ static func build(g: Node3D) -> void:
 	var spots: Array[Vector3] = []
 	if g.selected_floor_plan == "2nd floor":
 		spots = [g.SecondFloor.point(730, 185), g.SecondFloor.point(1140, 690)]
-	else:
+	elif g.selected_floor_plan == "basment":
 		spots = [g._expanded(Vector3(2.85, 0, 2.8)), g._expanded(Vector3(7.7, 0, 5.65))]
 	for spot in spots:
 		var cabinet: Node3D = g._create_box("ComicCabinet", spot + Vector3.UP * 0.56, Vector3(1.0, 1.12, 0.55), g.wood_material, true)

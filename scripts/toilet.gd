@@ -76,6 +76,8 @@ func setup(id: int, porcelain_material: StandardMaterial3D) -> void:
 
 
 func interact(player: Node) -> void:
+	if _animation_time > 0.0 and player is FpsPlayer and player.game and player.game.grenades_enabled:
+		return
 	if _animation_time <= 0.0 and player.get("game"):
 		player.game.emit_world_sound("flush", global_position)
 	if player.has_method("register_toilet_flush"):
@@ -85,11 +87,12 @@ func interact(player: Node) -> void:
 
 
 func interaction_text(player: Node) -> String:
+	var grenade_reward := " +1 grenade" if player is FpsPlayer and player.game and player.game.grenades_enabled else ""
 	if player is FpsPlayer and player.can_reroll_weapon():
-		return "Press E to reroll weapon"
+		return "Press E to reroll weapon" + grenade_reward
 	if player.has_method("has_flushed_toilet") and player.has_flushed_toilet(toilet_id):
-		return "Already flushed"
-	return "Press E to flush"
+		return "Already flushed" if grenade_reward.is_empty() else "Press E to flush" + grenade_reward
+	return "Press E to flush" + grenade_reward
 
 
 func _process(delta: float) -> void:

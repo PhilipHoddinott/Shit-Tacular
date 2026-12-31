@@ -7,10 +7,13 @@ const ToiletScript = preload("res://scripts/toilet.gd")
 const ChairScript = preload("res://scripts/chair.gd")
 const ApartmentMaterials = preload("res://scripts/apartment_materials.gd")
 const SecondFloor = preload("res://scripts/second_floor.gd")
+const PhotoHouse = preload("res://scripts/photo_house.gd")
+const ColonialHouse = preload("res://scripts/colonial_house.gd")
 const SingleplayerCombat = preload("res://scripts/singleplayer_combat.gd")
 const ApartmentPolish = preload("res://scripts/apartment_polish.gd")
 const LivingRoomVisuals = preload("res://scripts/living_room_visuals.gd")
 const RoundStats = preload("res://scripts/round_stats.gd")
+const PaperGrenade = preload("res://scripts/paper_grenade.gd")
 
 const APARTMENT_SCALE := 2.0
 const PLAN_SCALE := 0.02 * APARTMENT_SCALE
@@ -22,10 +25,11 @@ const MIN_NETWORK_PLAYERS := 2
 const MAX_NETWORK_PLAYERS := 8
 const LIFE_OPTIONS := [1, 2, 3, 5]
 const MAX_NETWORK_LIVES := 99
-const FLOOR_PLANS := ["basment", "2nd floor"]
+const FLOOR_PLANS := ["basment", "2nd floor", "Photo House"] + ColonialHouse.MAPS
 const BOT_COLORS := [Color("e05a4f"), Color("4f83dc"), Color("d4a83f")]
 const PLAYERS_WIN := -1
 const BOTS_WIN := -2
+const SPAWN_CONTROLS_DURATION := 1.0
 
 var rng := RandomNumberGenerator.new()
 var player: FpsPlayer
@@ -39,6 +43,10 @@ var combat_feedback: Control
 var minimap: Control
 var ui_toilets: Label
 var ui_lives: Label
+var ui_grenades: Label
+var ui_controls: PanelContainer
+var ui_controls_text: Label
+var spawn_controls_time := 0.0
 var ui_prompt: Label
 var ui_banner: Label
 var ui_status: Label
@@ -86,6 +94,9 @@ var results_network_rules: HBoxContainer
 var results_stats_grid: GridContainer
 var selected_lives := 1
 var selected_player_lives := 1
+var selected_grenades := false
+var grenades_enabled := false
+var grenade_serial := 0
 var selected_network_lives := 1
 var selected_network_map := "basment"
 var selected_network_coop := false
@@ -93,6 +104,7 @@ var selected_player_count := 4
 var network_port := DEFAULT_NETWORK_PORT
 var is_network_host := false
 var network_match_started := false
+var trace_bazooka := "--trace-bazooka" in OS.get_cmdline_user_args()
 var network_coop := false
 var bot_lobby_active := false
 var network_round_id := 0
@@ -130,12 +142,24 @@ func _ready() -> void:
 	multiplayer.connection_failed.connect(_on_network_connection_failed)
 	multiplayer.server_disconnected.connect(_on_server_disconnected)
 	_setup_materials()
-	_load_floor_plan("2nd floor" if "--second-floor" in OS.get_cmdline_user_args() else "basment")
+	var launch_photo_house := "--photo-house" in OS.get_cmdline_user_args() or "--play-photo-house" in OS.get_cmdline_user_args()
+	_load_floor_plan("Photo House" if launch_photo_house else ("2nd floor" if "--second-floor" in OS.get_cmdline_user_args() else "basment"))
 	selected_network_map = selected_floor_plan
 	_create_ui()
 	Settings.changed.connect(_apply_floor_style)
 	Diagnostics.log_event("game_scene_ready", {"qa_mode": not OS.get_cmdline_user_args().is_empty()})
-	if "--qa-singleplayer" in OS.get_cmdline_user_args():
+	_trace_bazooka("trace_enabled")
+	if "--play-photo-house" in OS.get_cmdline_user_args():
+		selected_player_lives = 5
+		player_lives_selector.select(LIFE_OPTIONS.find(5))
+		_start_round()
+		player.position = Vector3(8, .05, 14.3)
+		player.look_at(Vector3(3.5, 0, 10.35))
+		_open_photo_house_preview.call_deferred()
+	elif "--qa-photo-house" in OS.get_cmdline_user_args():
+		qa_runner = preload("res://tools/test_photo_house.gd").new()
+		qa_runner.run.call_deferred(self)
+	elif "--qa-singleplayer" in OS.get_cmdline_user_args():
 		qa_runner = preload("res://tools/test_singleplayer.gd").new()
 		qa_runner.run.call_deferred(self)
 	elif "--qa-capture" in OS.get_cmdline_user_args():
@@ -183,13 +207,27 @@ func _ready() -> void:
 		_show_main_menu()
 
 
+func _open_photo_house_preview() -> void:
+	# Finish building physical navigation before handing the paused match to the player.
+	for frame in range(4):
+		await get_tree().physics_frame
+	pause_menu.open_pause()
+	Diagnostics.log_event("photo_house_preview_ready", {"map": selected_floor_plan, "paused": get_tree().paused, "combatants": combatants.size(), "navigation_points": nav_graph.get_point_count()})
+
+
 func _process(delta: float) -> void:
 	_poll_upnp_setup()
+	spawn_controls_time = maxf(0.0, spawn_controls_time - delta)
+	ui_controls.visible = spawn_controls_time > 0.0 and not round_over and is_instance_valid(player) and player.is_alive
 	if not network_match_started and round_stats.active and not round_over:
 		round_stats.tick(delta)
 		_update_singleplayer_lives()
 	if player and is_instance_valid(player):
 		ui_prompt.text = player.get_interaction_prompt()
+		ui_grenades.visible = grenades_enabled and player.is_alive
+		ui_grenades.text = "G  ·  TOILET PAPER  %d%s" % [
+			player.grenade_count, "    WRAPPED" if player.paper_wrap.remaining > 0.0 else ""
+		]
 		if network_match_started and not player.is_alive and player.lives_remaining == 0:
 			ui_prompt.text = "OUT OF LIVES · WAITING FOR MATCH TO END"
 		if network_coop and not round_over:
@@ -780,10 +818,14 @@ func _load_floor_plan(map_name: String) -> void:
 	nav_graph.clear()
 	navigation_pending = true
 	navigation_wait = 2
-	selected_floor_plan = map_name if map_name in ["basment", "2nd floor"] else "basment"
+	selected_floor_plan = map_name if map_name in FLOOR_PLANS else "basment"
 	var existing := get_children()
 	_setup_world()
-	if selected_floor_plan == "2nd floor":
+	if selected_floor_plan == "Photo House":
+		PhotoHouse.build(self)
+	elif selected_floor_plan in ColonialHouse.MAPS:
+		ColonialHouse.build(self, selected_floor_plan)
+	elif selected_floor_plan == "2nd floor":
 		SecondFloor.build(self)
 	else:
 		_build_apartment()
@@ -798,11 +840,11 @@ func _load_floor_plan(map_name: String) -> void:
 		if node not in existing:
 			map_nodes.append(node)
 	if floor_selector:
-		floor_selector.select(1 if selected_floor_plan == "2nd floor" else 0)
+		floor_selector.select(FLOOR_PLANS.find(selected_floor_plan))
 
 
 func _test_floor_plans() -> void:
-	for map_name in ["2nd floor", "basment", "2nd floor"]:
+	for map_name in FLOOR_PLANS + ["2nd floor"]:
 		_load_floor_plan(map_name)
 		await get_tree().physics_frame
 		await get_tree().physics_frame
@@ -817,11 +859,15 @@ func _test_floor_plans() -> void:
 		var positions := _coop_spawn_positions(map_name)
 		if map_name == "2nd floor":
 			positions.append_array(SecondFloor.doorways())
+		elif map_name == "Photo House":
+			positions.append_array(PhotoHouse.doorways())
 		for position in positions:
 			query.transform = Transform3D(Basis.IDENTITY,position+Vector3.UP*.78)
 			assert(get_world_3d().direct_space_state.intersect_shape(query).is_empty(), "Map spawn or doorway blocked at %s: %s" % [map_name,position])
 		assert(get_node_or_null("FloorplanOverlay") != null, "Both maps must display their floor plan")
-		assert(get_tree().get_nodes_in_group("sittable_chairs").size() == 4, "Switching maps must replace furniture")
+		var expected_chairs := 0 if map_name in [ColonialHouse.MAPS[0], ColonialHouse.MAPS[2]] else 4
+		assert(get_tree().get_nodes_in_group("sittable_chairs").size() == expected_chairs, "Switching maps must replace furniture")
+		assert(get_toilets().size() == 3, "Each map must provide three toilets")
 		assert(nav_graph.get_point_count() > 0, "Each map requires navigation")
 		var origin_id := nav_graph.get_closest_point(_network_spawn_positions()[0])
 		for position in positions:
@@ -829,8 +875,24 @@ func _test_floor_plans() -> void:
 		_start_round()
 		assert(combatants.size() == 4, "Either map must start a match")
 		minimap.refresh_map()
+		assert(minimap.floor_texture != null, "Each map requires a minimap texture")
 		for position in _network_spawn_positions():
 			assert(minimap.map_rect.has_point(minimap.map_position(position)), "Minimap must bound every spawn on either floor plan")
+		if map_name in ColonialHouse.MAPS:
+			for actor in combatants:
+				actor.set_physics_process(false)
+				actor.collision_layer = 0
+			await get_tree().physics_frame
+			var bot := combatants[1] as ApartmentBot
+			for count in range(3):
+				bot._choose_toilet_objective()
+				assert(is_instance_valid(bot.toilet_target), "Cannot reach every toilet on %s" % map_name)
+				bot.position = bot.destination
+				await get_tree().physics_frame
+				assert(bot._can_flush_toilet(bot.toilet_target), "Blocked toilet on %s" % map_name)
+				bot.toilet_target.interact(bot)
+				assert(bot.flushed_toilets.size() == count + 1)
+				bot.toilet_target = null
 		_clear_combatants()
 		_show_main_menu()
 		print("QA_MAP_OK ",map_name)
@@ -921,7 +983,7 @@ func _setup_world() -> void:
 	sun.light_specular = 0.25
 	sun.shadow_enabled = true
 	add_child(sun)
-	if selected_floor_plan == "2nd floor":
+	if selected_floor_plan != "basment":
 		return
 
 	for light_data in [
@@ -1229,6 +1291,8 @@ func get_toilets() -> Array[Node3D]:
 
 
 func _build_optional_floor_finishes() -> void:
+	if selected_floor_plan == "Photo House" or selected_floor_plan in ColonialHouse.MAPS:
+		return
 	var before := get_children()
 	if selected_floor_plan == "basment":
 		_build_room_floors()
@@ -1246,7 +1310,7 @@ func _build_optional_floor_finishes() -> void:
 func _apply_floor_style() -> void:
 	var overlay := get_node_or_null("FloorplanOverlay") as Node3D
 	if overlay:
-		overlay.visible = Settings.floorplan_floor or network_match_started
+		overlay.visible = selected_floor_plan != "Photo House" and selected_floor_plan not in ColonialHouse.MAPS and (Settings.floorplan_floor or network_match_started)
 	for finish in get_tree().get_nodes_in_group("optional_room_floors"):
 		finish.visible = not Settings.floorplan_floor and not network_match_started
 
@@ -1277,6 +1341,7 @@ func _start_round() -> void:
 	combatants.clear()
 	player = null
 	round_over = false
+	grenades_enabled = selected_grenades
 	ui_status.visible = false
 	replay_button.visible = false
 	hud_root.visible = true
@@ -1298,6 +1363,7 @@ func _start_round() -> void:
 	player.toilet_progress.connect(_on_toilet_progress)
 	player.powerup_activated.connect(_on_powerup_activated)
 	player.died.connect(_on_combatant_died)
+	player.respawned.connect(_show_spawn_controls)
 	add_child(player)
 	combatants.append(player)
 
@@ -1312,6 +1378,7 @@ func _start_round() -> void:
 	_update_singleplayer_lives()
 	ui_toilets.modulate = Color.WHITE
 	_show_banner("LAST ONE STANDING", 2.4)
+	_show_spawn_controls()
 
 
 func _spawn_bot(index: int, lives: int, spawn: Vector3, replica: bool = false) -> ApartmentBot:
@@ -1682,6 +1749,20 @@ func _on_powerup_activated() -> void:
 	pop.parallel().tween_property(ui_banner, "rotation", 0.04, 0.22)
 
 
+func _show_spawn_controls() -> void:
+	var movement := "WASD  Move     Mouse  Look     Shift  Sprint     Space  Jump     LMB  Fire     RMB  Aim"
+	var actions := "B  Knife     E  Use / Stand"
+	if grenades_enabled:
+		actions += "     G  Throw Grenade"
+	actions += "     Esc  " + ("Toggle Mouse" if network_match_started else "Pause")
+	actions += "     M  Music"
+	if not network_match_started or is_network_host:
+		actions += "     R  Rematch" if network_match_started else "     R  Replay"
+	ui_controls_text.text = movement + "\n" + actions
+	spawn_controls_time = SPAWN_CONTROLS_DURATION
+	ui_controls.show()
+
+
 func _create_ui() -> void:
 	var canvas := CanvasLayer.new()
 	canvas.layer = 10
@@ -1708,11 +1789,29 @@ func _create_ui() -> void:
 	hud_root.add_child(ui_toilets)
 	ui_lives = _ui_label(24, Vector2(28, 82), 18)
 	hud_root.add_child(ui_lives)
+	ui_grenades = _ui_label(24, Vector2(28, 110), 18)
+	ui_grenades.hide()
+	hud_root.add_child(ui_grenades)
 
-	var controls := _ui_label(24, Vector2(28, 650), 15)
-	controls.text = "WASD MOVE    SHIFT SPRINT    SPACE JUMP    LMB FIRE    RMB AIM    B KNIFE    E USE / STAND    ESC MENU"
-	controls.modulate = Color(1, 1, 1, 0.62)
-	hud_root.add_child(controls)
+	ui_controls = PanelContainer.new()
+	ui_controls.mouse_filter = Control.MOUSE_FILTER_IGNORE
+	hud_root.add_child(ui_controls)
+	ui_controls.set_anchors_and_offsets_preset(Control.PRESET_CENTER_BOTTOM)
+	ui_controls.offset_left = -410
+	ui_controls.offset_right = 410
+	ui_controls.offset_top = -78
+	ui_controls.offset_bottom = -18
+	var controls_style := StyleBoxFlat.new()
+	controls_style.bg_color = Color(0.055, 0.04, 0.075, 0.94)
+	controls_style.border_color = Color("936083")
+	controls_style.set_border_width_all(1)
+	controls_style.set_corner_radius_all(10)
+	ui_controls.add_theme_stylebox_override("panel", controls_style)
+	ui_controls_text = _ui_label(0, Vector2.ZERO, 16)
+	ui_controls_text.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
+	ui_controls_text.vertical_alignment = VERTICAL_ALIGNMENT_CENTER
+	ui_controls.add_child(ui_controls_text)
+	ui_controls.hide()
 
 	ui_prompt = _ui_label(540, Vector2(370, 570), 22)
 	ui_prompt.horizontal_alignment = HORIZONTAL_ALIGNMENT_CENTER
@@ -1925,9 +2024,9 @@ func _create_main_menu(canvas: CanvasLayer) -> void:
 	floor_row.add_child(floor_label)
 	floor_selector = OptionButton.new()
 	floor_selector.custom_minimum_size = Vector2(180,45)
-	floor_selector.add_item("basment")
-	floor_selector.add_item("2nd floor")
-	floor_selector.select(1 if selected_floor_plan == "2nd floor" else 0)
+	for floor_plan in FLOOR_PLANS:
+		floor_selector.add_item(floor_plan)
+	floor_selector.select(FLOOR_PLANS.find(selected_floor_plan))
 	floor_selector.item_selected.connect(func(index: int):
 		_load_floor_plan(FLOOR_PLANS[index])
 		selected_network_map = selected_floor_plan
@@ -1948,6 +2047,12 @@ func _create_main_menu(canvas: CanvasLayer) -> void:
 	difficulty_selector.item_selected.connect(func(index: int): selected_difficulty = ["easy", "normal", "hard"][index])
 	difficulty_row.add_child(difficulty_selector)
 	content.add_child(difficulty_row)
+
+	var grenade_toggle := CheckBox.new()
+	grenade_toggle.text = "TOILET PAPER GRENADES"
+	grenade_toggle.tooltip_text = "Start each life with one roll. Flush toilets to get more."
+	grenade_toggle.toggled.connect(func(enabled: bool): selected_grenades = enabled)
+	content.add_child(grenade_toggle)
 
 	var single_player := _menu_button("SINGLE PLAYER")
 	single_player.pressed.connect(_on_single_player_pressed)
@@ -2423,11 +2528,11 @@ func _register_lobby_player(requested_name: String) -> void:
 func _broadcast_lobby_state() -> void:
 	if not multiplayer.is_server():
 		return
-	_receive_lobby_state.rpc(lobby_players, selected_player_count, selected_network_lives, selected_network_map, selected_network_coop, network_port, _get_lan_address())
+	_receive_lobby_state.rpc(lobby_players, selected_player_count, selected_network_lives, selected_network_map, selected_network_coop, network_port, _get_lan_address(), selected_grenades)
 
 
 @rpc("authority", "call_local", "reliable")
-func _receive_lobby_state(players: Dictionary, player_limit: int, lives: int, map_name: String, coop: bool, port: int, lan_address: String) -> void:
+func _receive_lobby_state(players: Dictionary, player_limit: int, lives: int, map_name: String, coop: bool, port: int, lan_address: String, with_grenades: bool) -> void:
 	lobby_players = players.duplicate()
 	network_port = port
 	var ids := lobby_players.keys()
@@ -2435,9 +2540,10 @@ func _receive_lobby_state(players: Dictionary, player_limit: int, lives: int, ma
 	var names: Array[String] = []
 	for id in ids:
 		names.append(str(lobby_players[id]))
-	lobby_roster.text = "LOBBY  %d / %d  ·  %s  ·  %s  ·  %d %s PER PLAYER\n%s" % [
+	lobby_roster.text = "LOBBY  %d / %d  ·  %s  ·  %s  ·  %d %s PER PLAYER\n%s%s" % [
 		lobby_players.size(), player_limit, "CO-OP VS BOTS" if coop else "FREE-FOR-ALL",
-		map_name, lives, "LIFE" if lives == 1 else "LIVES", "  •  ".join(names)
+		map_name, lives, "LIFE" if lives == 1 else "LIVES",
+		"TP GRENADES ON  ·  " if with_grenades else "", "  •  ".join(names)
 	]
 	if is_network_host:
 		_refresh_host_network_status(lan_address)
@@ -2470,7 +2576,7 @@ func _start_network_match() -> void:
 	available_spawns.shuffle()
 	var spawn_count := peer_ids.size() + (BOT_COLORS.size() if selected_network_coop else 0)
 	var chosen_spawns := available_spawns.slice(0, spawn_count)
-	_begin_network_match.rpc(network_round_id + 1, peer_ids, lobby_players, selected_network_lives, chosen_spawns, selected_network_map, selected_network_coop)
+	_begin_network_match.rpc(network_round_id + 1, peer_ids, lobby_players, selected_network_lives, chosen_spawns, selected_network_map, selected_network_coop, selected_grenades)
 
 
 func _start_bot_lobby_match() -> void:
@@ -2485,7 +2591,7 @@ func _start_bot_lobby_match() -> void:
 
 
 @rpc("authority", "call_local", "reliable")
-func _begin_network_match(match_id: int, peer_ids: Array, player_names: Dictionary, lives: int, chosen_spawns: Array, map_name: String, coop: bool) -> void:
+func _begin_network_match(match_id: int, peer_ids: Array, player_names: Dictionary, lives: int, chosen_spawns: Array, map_name: String, coop: bool, with_grenades: bool = false) -> void:
 	if not multiplayer.get_unique_id() in peer_ids:
 		return
 	if pause_menu:
@@ -2497,6 +2603,7 @@ func _begin_network_match(match_id: int, peer_ids: Array, player_names: Dictiona
 		_load_floor_plan(map_name)
 	network_match_started = true
 	network_coop = coop
+	grenades_enabled = with_grenades
 	bot_lobby_active = false
 	network_round_id = match_id
 	round_over = false
@@ -2538,6 +2645,8 @@ func _begin_network_match(match_id: int, peer_ids: Array, player_names: Dictiona
 		player.health_changed.connect(_on_player_health_changed)
 		player.toilet_progress.connect(_on_toilet_progress)
 		player.powerup_activated.connect(_on_powerup_activated)
+		player.respawned.connect(_show_spawn_controls)
+		_show_spawn_controls()
 	ui_health.text = "HEALTH  100"
 	ui_health.modulate = Color.WHITE
 	combat_feedback.hit_time = 0.0
@@ -2551,7 +2660,12 @@ func _begin_network_match(match_id: int, peer_ids: Array, player_names: Dictiona
 
 
 func _network_spawn_positions(map_name: String = "") -> Array[Vector3]:
-	if (selected_floor_plan if map_name.is_empty() else map_name) == "2nd floor":
+	var floor_plan := selected_floor_plan if map_name.is_empty() else map_name
+	if floor_plan in ColonialHouse.MAPS:
+		return ColonialHouse.spawns(floor_plan).slice(0, 8)
+	if floor_plan == "Photo House":
+		return PhotoHouse.spawns()
+	if floor_plan == "2nd floor":
 		return SecondFloor.spawns()
 	return [
 		_expanded(Vector3(1.35, 0.05, 3.55)), _expanded(Vector3(2.5, 0.05, 1.7)),
@@ -2562,9 +2676,13 @@ func _network_spawn_positions(map_name: String = "") -> Array[Vector3]:
 
 
 func _coop_spawn_positions(map_name: String) -> Array[Vector3]:
+	if map_name in ColonialHouse.MAPS:
+		return ColonialHouse.spawns(map_name)
 	var positions := _network_spawn_positions(map_name)
 	# Three additional clear positions keep the bot team separate from all eight human spawns.
-	if map_name == "2nd floor":
+	if map_name == "Photo House":
+		positions.append_array([Vector3(3.5, 0.05, 8), Vector3(22.5, 0.05, 8), Vector3(26, 0.05, 4.5)])
+	elif map_name == "2nd floor":
 		var doorways := SecondFloor.doorways()
 		for index in [3, 6, 8]:
 			positions.append(doorways[index] + Vector3.UP * 0.05)
@@ -2598,7 +2716,7 @@ func _server_receive_input(match_id: int, move_input: Vector2, sprinting: bool, 
 func _server_receive_action(match_id: int, action: String) -> void:
 	if not multiplayer.is_server() or not network_match_started or round_over or match_id != network_round_id:
 		return
-	if action not in ["jump", "interact", "knife"]:
+	if action not in ["jump", "interact", "knife", "throw_grenade"]:
 		return
 	var sender_id := multiplayer.get_remote_sender_id()
 	var sender_player := network_players.get(sender_id) as NetworkFpsPlayer
@@ -2621,7 +2739,9 @@ func _broadcast_network_state() -> void:
 			"alive": network_player.is_alive,
 			"damage": network_player.damage,
 			"weapon": network_player.current_weapon,
-			"toilets": network_player.flushed_toilets.keys()
+			"toilets": network_player.flushed_toilets.keys(),
+			"grenades": network_player.grenade_count,
+			"paper_wrap": network_player.paper_wrap.remaining
 		}
 	var bot_states: Array = []
 	for bot in network_bots:
@@ -2970,18 +3090,61 @@ func spawn_impact(position: Vector3, normal: Vector3, powered_up: bool) -> void:
 		_spawn_network_impact.rpc(position, normal, powered_up)
 
 
+func throw_paper_grenade(thrower: FpsPlayer, origin: Vector3, aim: Vector3) -> void:
+	grenade_serial += 1
+	var launch := PaperGrenade.launch_velocity(aim)
+	PaperGrenade.new().setup(self, grenade_serial, origin, launch, thrower)
+	if network_match_started:
+		_receive_paper_throw.rpc(network_round_id, grenade_serial, origin, launch)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _receive_paper_throw(match_id: int, id: int, origin: Vector3, launch: Vector3) -> void:
+	if network_match_started and match_id == network_round_id and not round_over:
+		PaperGrenade.new().setup(self, id, origin, launch, null)
+
+
+func burst_paper_grenade(id: int, center: Vector3) -> void:
+	var space := get_world_3d().direct_space_state
+	for combatant in combatants:
+		if not is_instance_valid(combatant) or not combatant.is_alive:
+			continue
+		var torso: Vector3 = combatant.global_position + Vector3.UP * 0.75
+		if center.distance_squared_to(torso) > PaperGrenade.BLAST_RADIUS ** 2:
+			continue
+		var sight := PhysicsRayQueryParameters3D.create(center, torso, 1 | PaperGrenade.CEILING_LAYER)
+		sight.hit_from_inside = true
+		if space.intersect_ray(sight).is_empty():
+			combatant.apply_paper_wrap()
+	PaperGrenade.show_cloud(self, center)
+	if network_match_started:
+		_receive_paper_burst.rpc(network_round_id, id, center)
+
+
+@rpc("authority", "call_remote", "reliable")
+func _receive_paper_burst(match_id: int, id: int, center: Vector3) -> void:
+	if not network_match_started or match_id != network_round_id or round_over:
+		return
+	var projectile := get_node_or_null("PaperGrenade_%d" % id)
+	if projectile:
+		projectile.queue_free()
+	PaperGrenade.show_cloud(self, center)
+
+
 func spawn_rocket(origin: Vector3, direction: Vector3, attacker: Node, max_damage: int = 90) -> void:
 	if round_over:
 		return
 	if not network_match_started:
 		SingleplayerCombat.spawn_rocket(self, origin, direction, attacker, max_damage)
 	elif multiplayer.is_server():
+		_trace_bazooka("raycast_started", {"round": network_round_id, "coop": network_coop})
 		var end := origin + direction * FpsPlayer.FIRE_DISTANCE
 		var exclude: Array[RID] = []
 		if attacker is CollisionObject3D:
 			exclude.append(attacker.get_rid())
 		var query := PhysicsRayQueryParameters3D.create(origin, end, 3, exclude)
 		var result := get_world_3d().direct_space_state.intersect_ray(query)
+		_trace_bazooka("raycast_finished", {"hit": not result.is_empty()})
 		var impact_position: Vector3 = result.position if result else end
 		spawn_explosion(impact_position, attacker, 2.6, max_damage)
 
@@ -2993,6 +3156,7 @@ func spawn_explosion(position: Vector3, attacker: Node, radius: float, max_damag
 		return
 	if network_match_started and not multiplayer.is_server():
 		return
+	_trace_bazooka("damage_started")
 	for combatant in combatants:
 		if combatant == attacker or not is_instance_valid(combatant) or not combatant.get("is_alive"):
 			continue
@@ -3000,9 +3164,11 @@ func spawn_explosion(position: Vector3, attacker: Node, radius: float, max_damag
 		if distance <= radius:
 			var falloff := clampf(1.0 - distance / radius, 0.28, 1.0)
 			combatant.apply_damage(roundi(max_damage * falloff), attacker)
+	_trace_bazooka("damage_finished")
 	_create_explosion(position, radius)
 	if network_match_started and multiplayer.is_server():
 		_spawn_network_explosion.rpc(position, radius)
+		_trace_bazooka("effect_sent")
 
 
 @rpc("authority", "call_remote", "reliable")
@@ -3011,6 +3177,7 @@ func _spawn_network_explosion(position: Vector3, radius: float) -> void:
 
 
 func _create_explosion(position: Vector3, radius: float) -> void:
+	_trace_bazooka("effect_started")
 	SoundEffects.play_effect("explosion", position)
 	var blast := MeshInstance3D.new()
 	var mesh := SphereMesh.new()
@@ -3027,6 +3194,18 @@ func _create_explosion(position: Vector3, radius: float) -> void:
 	tween.tween_property(blast, "scale", Vector3.ONE * (radius / 0.18), 0.2)
 	tween.tween_property(blast, "scale", Vector3.ZERO, 0.16)
 	tween.tween_callback(blast.queue_free)
+	if trace_bazooka:
+		var details := {"effect_id": blast.get_instance_id()}
+		_trace_bazooka("effect_created", details)
+		if DisplayServer.get_name() != "headless":
+			RenderingServer.frame_post_draw.connect(
+				_trace_bazooka.bind("frame_rendered", details), CONNECT_ONE_SHOT | CONNECT_DEFERRED
+			)
+
+
+func _trace_bazooka(stage: String, details: Dictionary = {}) -> void:
+	if trace_bazooka:
+		Diagnostics.log_event("bazooka_" + stage, details)
 
 
 @rpc("authority", "call_remote", "unreliable")
@@ -3087,6 +3266,10 @@ func _rebuild_walkable_navigation() -> void:
 	nav_graph.clear()
 	var cells: Dictionary = {}
 	var bounds := Vector2(33.6,18.9) if selected_floor_plan == "2nd floor" else Vector2(19.8,22.6)
+	if selected_floor_plan == "Photo House":
+		bounds = PhotoHouse.SIZE
+	elif selected_floor_plan in ColonialHouse.MAPS:
+		bounds = ColonialHouse.SIZE
 	var step := 0.45
 	for x in range(int(bounds.x/step)+1):
 		for z in range(int(bounds.y/step)+1):
@@ -3188,9 +3371,10 @@ func _create_wall(a: Vector3, b: Vector3, thickness: float = WALL_THICKNESS, hei
 
 func _create_box(object_name: String, position: Vector3, size: Vector3, material: StandardMaterial3D, collision: bool) -> Node3D:
 	var root: Node3D
-	if collision:
+	var ceiling := object_name == "Ceiling"
+	if collision or ceiling:
 		var body := StaticBody3D.new()
-		body.collision_layer = 1
+		body.collision_layer = PaperGrenade.CEILING_LAYER if ceiling else 1
 		body.collision_mask = 0
 		root = body
 	else:
@@ -3205,7 +3389,7 @@ func _create_box(object_name: String, position: Vector3, size: Vector3, material
 	visual.mesh = mesh
 	visual.material_override = material
 	root.add_child(visual)
-	if collision:
+	if collision or ceiling:
 		var collider := CollisionShape3D.new()
 		var shape := BoxShape3D.new()
 		shape.size = size

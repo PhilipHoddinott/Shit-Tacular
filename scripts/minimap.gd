@@ -61,6 +61,20 @@ func _draw() -> void:
 	if not floor_texture:
 		return
 	draw_texture_rect(floor_texture,map_rect,false,Color(.8,.8,.85))
+	if game.selected_floor_plan == "Photo House":
+		var rooms: Dictionary = game.PhotoHouse.room_bounds()
+		var names := {"office": "OFFICE", "stairs": "LATER", "kitchen": "KITCHEN", "hallway": "HALL", "tv_room": "TV / DINING", "bathroom": "BATH", "bedroom": "BEDROOM"}
+		for key in rooms:
+			var bounds: Rect2 = rooms[key]
+			var center := bounds.get_center()
+			var p := map_position(Vector3(center.x, 0, center.y))
+			var extent := bounds.size.x / world_bounds.size.x * map_rect.size.x
+			draw_string(font, p + Vector2(-extent*.5, 3), names[key], HORIZONTAL_ALIGNMENT_CENTER, extent, 7 if key == "stairs" else 9, Color("35352e"))
+	elif game.selected_floor_plan in game.ColonialHouse.MAPS:
+		for room in game.ColonialHouse.LABELS[game.ColonialHouse.MAPS.find(game.selected_floor_plan)]:
+			var p := map_position(game.ColonialHouse.point(room[1], room[2]))
+			var label_width := font.get_string_size(room[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 8).x
+			draw_string(font, p + Vector2(-label_width * .5, 3), room[0], HORIZONTAL_ALIGNMENT_LEFT, -1, 8, Color("35352e"))
 	if not game.network_match_started:
 		for toilet in game.get_toilets():
 			var p := map_position(toilet.global_position)

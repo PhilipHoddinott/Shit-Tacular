@@ -10,9 +10,15 @@ A first-person, last-player-standing game set inside an apartment. Battle three 
 
 ## How to play
 
-Choose **basment** (the original apartment) or **2nd floor** (traced from `otherApartmentFloorPlan.jpg`) in the main menu. Each map has its own furniture, spawn points, navigation, and three toilets. Both retain the source floor-plan drawing as their floor. In multiplayer, the host's selected map is loaded on every client when the match starts.
+Choose **basment** (the original apartment), **2nd floor** (traced from `otherApartmentFloorPlan.jpg`), or **Photo House** in the main menu. Each map has its own furniture, spawn points, navigation, and three toilets. The first two retain the source floor-plan drawing as their floor. In multiplayer, the host's selected map is loaded on every client when the match starts.
+
+**Photo House** uses the supplied apartment photos for its terracotta sectional, mushroom stool, green curtains, parquet floors, gallery wall, dining hutch, kitchen pass-through, desk room, dark bedroom, laundry, and bathroom. Room placement follows the supplied relationship sketch: office, reserved stairs, kitchen, and hallway across the top; TV/dining beneath the office and kitchen; bathroom beneath the hallway; bedroom along the full right side. Dimensions and doorways allow room for combat. The stairs are closed and marked **Coming Later**; laundry sits in a hallway nook. Two bonus toilets in the bathroom preserve the three-flush rules. The minimap follows this arrangement, while floors always use room finishes. Run `PLAY_PHOTO_HOUSE.bat` to open a local match paused in the TV room; press **Resume** to play. This launcher keeps settings and logs in the ignored `.godot_userdata` folder.
+
+**Colonial House** adds the walkout basement, first floor, and second floor from `house_v190002.pdf` as three map choices for single player and hosted multiplayer. Each arena has a minimap, closed stairwells, and three flush objectives. The footprint is enlarged for movement and the toilet count is adjusted for gameplay. The first-floor finishes follow the supplied interior photos, including the white mantel and flanking bookcases, cream upholstery, dark kitchen counters, and warm fixtures.
 
 Open `project.godot` in Godot 4.7.2, wait for the assets to finish importing, and press **F5** to play.
+
+The marked doorway at the right end of the kitchen's top wall is the **stairs entrance**, closed and labeled **Coming Later**. Its former TV-room entrance has been removed. The separate white exterior door sits at the right end of the TV room's bottom wall; the purple curtain belongs to the adjacent window. Both doors stay closed to enclose the playable apartment.
 
 ### Windows setup from source
 
@@ -51,6 +57,8 @@ The pause menu, difficulty settings, and personal records apply to single player
 
 ## Controls
 
+The HUD shows the available controls for one second each time you spawn or respawn.
+
 “Flush Funk,” generated locally with ACE-Step, plays quietly across menus and matches.
 Press **M** to pause or resume the music independently of game sound effects.
 
@@ -64,9 +72,12 @@ The bottom-left minimap shows the selected floor plan. Your cyan arrow indicates
 | Left mouse | Fire the equipped weapon |
 | Hold right mouse | Aim / zoom (stronger magnification for rifles) |
 | `B` | Swing the knife at close range |
+| `G` | Throw a toilet-paper grenade when enabled |
 | `E` | Flush a toilet, sit in a dining chair, or stand up |
 | `Escape` | Pause / resume single player; release or recapture the mouse in multiplayer |
 | `R` | Restart after the round ends |
+
+Turn on **Toilet Paper Grenades** in the main menu before starting a game or hosting a lobby. You get one roll per life and another each time you flush a toilet. The impact cloud wraps nearby players and bots in paper, reducing movement and turning to 25% for five seconds.
 
 ## Multiplayer playtest
 
@@ -142,6 +153,7 @@ With the Godot executable on your PATH, run these from the project directory. Th
 godot --headless --path . --quit-after 1800 -- --qa-singleplayer
 godot --headless --path . --quit-after 1800 -- --qa-smoke
 godot --headless --path . --quit-after 1800 -- --qa-maps
+godot --headless --path . --quit-after 1800 -- --qa-photo-house
 godot --headless --path . --quit-after 1800 -- --qa-combat
 godot --headless --path . --script res://tools/qa_rockets.gd --quit-after 1800
 godot --headless --path . --script res://tools/test_bot_singleplayer.gd --quit-after 1800

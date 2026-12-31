@@ -8,8 +8,10 @@ const DAMAGE := 24
 const MOVE_SPEED := 2.8
 const WEAPONS := ["pistol", "shotgun", "rifle", "bazooka"]
 const SPAWN_GRACE := 1.2
+const PaperWrap = preload("res://scripts/paper_wrap.gd")
 
 var health := MAX_HEALTH
+var paper_wrap := PaperWrap.new()
 var regeneration := preload("res://scripts/health_regeneration.gd").new()
 var lives_remaining := 1
 var is_alive := true
@@ -67,6 +69,7 @@ func _create_body() -> void:
 	collision_layer = 2
 	collision_mask = 1
 	floor_snap_length = 0.2
+	add_child(paper_wrap)
 
 	var collider := CollisionShape3D.new()
 	var shape := CapsuleShape3D.new()
@@ -216,7 +219,7 @@ func _physics_process(delta: float) -> void:
 			behavior = "patrol"
 	if behavior == "engage" and can_see:
 		if global_position.distance_squared_to(target.global_position) > 0.01:
-			look_at(Vector3(target.global_position.x,global_position.y,target.global_position.z),Vector3.UP)
+			_turn_toward(target.global_position - global_position, delta)
 		if fire_time <= 0.0 and reaction_time <= 0.0 and spawn_protection_remaining <= 0.0:
 			_shoot(target.global_position+Vector3.UP*1.05)
 		_strafe(delta)
@@ -248,7 +251,8 @@ func get_network_state() -> Dictionary:
 		"lives": lives_remaining,
 		"alive": is_alive,
 		"weapon": current_weapon,
-		"protection": spawn_protection_remaining
+		"protection": spawn_protection_remaining,
+		"paper_wrap": paper_wrap.remaining
 	}
 
 
@@ -262,6 +266,7 @@ func apply_network_state(state: Dictionary) -> void:
 	health = state.health
 	lives_remaining = state.lives
 	spawn_protection_remaining = state.protection
+	paper_wrap.set_remaining(float(state.get("paper_wrap", 0.0)))
 	if state.weapon != current_weapon:
 		equip_weapon(state.weapon)
 
@@ -304,9 +309,22 @@ func _move_toward(destination: Vector3, delta: float) -> void:
 	if flat.length() < 0.1:
 		return
 	flat = flat.normalized()
-	rotation.y = lerp_angle(rotation.y,atan2(-flat.x,-flat.z),minf(1.0,delta*7.0))
-	velocity.x = move_toward(velocity.x, flat.x * MOVE_SPEED, delta * 12.0)
-	velocity.z = move_toward(velocity.z, flat.z * MOVE_SPEED, delta * 12.0)
+	_turn_toward(flat, delta)
+	var speed := MOVE_SPEED * paper_wrap.speed_multiplier()
+	velocity.x = move_toward(velocity.x, flat.x * speed, delta * 12.0)
+	velocity.z = move_toward(velocity.z, flat.z * speed, delta * 12.0)
+
+
+func _turn_toward(direction: Vector3, delta: float) -> void:
+	var blend := minf(1.0, delta * 7.0 * paper_wrap.speed_multiplier())
+	rotation.y = lerp_angle(rotation.y, atan2(-direction.x, -direction.z), blend)
+
+
+func apply_paper_wrap() -> void:
+	if paper_wrap.remaining <= 0.0:
+		velocity.x *= PaperWrap.SLOWED_SPEED
+		velocity.z *= PaperWrap.SLOWED_SPEED
+	paper_wrap.set_remaining(PaperWrap.DURATION)
 
 
 func _follow_path(delta: float) -> void:
@@ -388,6 +406,7 @@ func _strafe(delta: float) -> void:
 		if not _can_strafe(direction):
 			direction = Vector3.ZERO
 	var speed := 0.65 if difficulty == "easy" else (1.3 if difficulty == "hard" else 1.0)
+	speed *= paper_wrap.speed_multiplier()
 	velocity.x = move_toward(velocity.x, direction.x * speed, delta * 8.0)
 	velocity.z = move_toward(velocity.z, direction.z * speed, delta * 8.0)
 
@@ -528,6 +547,7 @@ func apply_damage(amount: int, _attacker: Node = null) -> void:
 
 func _fall() -> void:
 	is_alive = false
+	paper_wrap.set_remaining(0.0)
 	spawn_ring.visible = false
 	collision_layer = 0
 	collision_mask = 0
@@ -550,6 +570,7 @@ func respawn_at(spawn_position: Vector3, yaw: float) -> void:
 	reaction_time = reaction_delay()
 	health = MAX_HEALTH
 	regeneration.reset()
+	paper_wrap.set_remaining(0.0)
 	is_alive = true
 	collision_layer = 2
 	collision_mask = 1

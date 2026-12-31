@@ -12,6 +12,7 @@ var server_firing := false
 var server_input_age := 0.0
 var queued_jump := false
 var queued_knife := false
+var queued_grenade := false
 
 var target_position := Vector3.ZERO
 var target_yaw := 0.0
@@ -119,6 +120,9 @@ func _server_simulate(delta: float) -> void:
 	if queued_knife:
 		queued_knife = false
 		_swing_knife()
+	if queued_grenade:
+		queued_grenade = false
+		_throw_grenade()
 	_tick_regeneration(delta)
 	server_input_age += delta
 	if server_input_age > 0.25:
@@ -139,11 +143,11 @@ func _server_simulate(delta: float) -> void:
 	if not is_on_floor():
 		velocity.y -= gravity * delta
 	if queued_jump and is_on_floor():
-		velocity.y = JUMP_VELOCITY
+		velocity.y = JUMP_VELOCITY * paper_wrap.speed_multiplier()
 	queued_jump = false
 
 	var direction := (transform.basis * Vector3(server_move_input.x, 0.0, server_move_input.y)).normalized()
-	var target_speed := SPRINT_SPEED if server_sprinting else WALK_SPEED
+	var target_speed := (SPRINT_SPEED if server_sprinting else WALK_SPEED) * paper_wrap.speed_multiplier()
 	if direction:
 		velocity.x = move_toward(velocity.x, direction.x * target_speed, delta * 25.0)
 		velocity.z = move_toward(velocity.z, direction.z * target_speed, delta * 25.0)
@@ -171,6 +175,8 @@ func _client_tick(delta: float) -> void:
 			network_game.send_local_network_action("interact")
 		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_just_pressed("knife") and _begin_knife_swing():
 			network_game.send_local_network_action("knife")
+		if Input.mouse_mode == Input.MOUSE_MODE_CAPTURED and Input.is_action_just_pressed("throw_grenade") and can_throw_grenade():
+			network_game.send_local_network_action("throw_grenade")
 
 	if has_network_state:
 		global_position = global_position.lerp(target_position, minf(delta * 14.0, 1.0))
@@ -193,6 +199,8 @@ func queue_network_action(action: String) -> void:
 		queued_jump = true
 	elif action == "knife":
 		queued_knife = true
+	elif action == "throw_grenade":
+		queued_grenade = true
 	elif action == "interact" and is_alive:
 		_interact()
 
@@ -206,7 +214,9 @@ func apply_network_state(state: Dictionary) -> void:
 	var next_health := int(state.get("health", health))
 	var next_lives := int(state.get("lives", lives_remaining))
 	var next_alive := bool(state.get("alive", is_alive))
-	var respawned := next_alive and (not is_alive or next_lives < lives_remaining)
+	grenade_count = int(state.get("grenades", 0))
+	paper_wrap.set_remaining(float(state.get("paper_wrap", 0.0)))
+	var did_respawn := next_alive and (not is_alive or next_lives < lives_remaining)
 	var next_damage := int(state.get("damage", damage))
 	var next_weapon := str(state.get("weapon", current_weapon))
 	var toilet_ids: Array = state.get("toilets", [])
@@ -230,7 +240,7 @@ func apply_network_state(state: Dictionary) -> void:
 			flushed_toilets[int(toilet_id)] = true
 	if is_local_player and (weapon_changed or progress_changed):
 		network_game.update_local_toilets(flushed_toilets.size(), next_weapon)
-	if next_alive != is_alive or respawned:
+	if next_alive != is_alive or did_respawn:
 		is_alive = next_alive
 		collision_layer = 2 if is_alive else 0
 		collision_mask = 1 if is_alive else 0
@@ -239,10 +249,12 @@ func apply_network_state(state: Dictionary) -> void:
 			Input.mouse_mode = Input.MOUSE_MODE_CAPTURED if input_enabled else Input.MOUSE_MODE_VISIBLE
 		neck.rotation.z = 0.0 if is_alive else deg_to_rad(72.0)
 		avatar_root.rotation.z = 0.0 if is_alive else deg_to_rad(82.0)
-		if respawned:
+		if did_respawn:
 			global_position = target_position
 			rotation.y = target_yaw
 			neck.rotation.x = target_pitch
+			if is_local_player:
+				respawned.emit()
 
 
 func apply_damage(amount: int, _attacker: Node = null) -> void:
@@ -262,6 +274,8 @@ func apply_damage(amount: int, _attacker: Node = null) -> void:
 	sitting = false
 	sitting_chair = null
 	is_alive = false
+	paper_wrap.set_remaining(0.0)
+	grenade_count = 0
 	input_enabled = false
 	collision_layer = 0
 	collision_mask = 0
@@ -281,12 +295,14 @@ func respawn_at(spawn_position: Vector3, yaw: float) -> void:
 	sitting_chair = null
 	health = MAX_HEALTH
 	regeneration.reset()
+	_reset_grenades()
 	server_move_input = Vector2.ZERO
 	server_sprinting = false
 	server_firing = false
 	server_input_age = 0.0
 	queued_jump = false
 	queued_knife = false
+	queued_grenade = false
 	knife_cooldown = 0.0
 	is_alive = true
 	input_enabled = is_local_player
@@ -302,6 +318,7 @@ func respawn_at(spawn_position: Vector3, yaw: float) -> void:
 	if is_local_player:
 		Input.mouse_mode = Input.MOUSE_MODE_CAPTURED
 		health_changed.emit(health, MAX_HEALTH)
+		respawned.emit()
 
 
 func combatant_name() -> String:
